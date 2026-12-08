@@ -1,8 +1,15 @@
-# luci-app-h69k-overview-pipe · 数据管道 1V1.1.0
+# luci-app-h69k-overview-pipe · 数据管道 1V1.1.1
 
 只读的 LuCI **管道拓扑**看板：一眼看清流量怎么走。以 HinLink H69K Max（ImmortalWrt）为原型，并适配通用 OpenWrt / ImmortalWrt。
 
-**如果好用，欢迎点右上角 Star 支持一下**——比打赏更有用。
+<p align="center">
+  <a href="https://github.com/Hawthorne359/luci-app-h69k-overview-pipe/stargazers">
+    <img src="https://img.shields.io/github/stars/Hawthorne359/luci-app-h69k-overview-pipe?style=for-the-badge&logo=github" alt="GitHub stars" />
+  </a>
+</p>
+
+<h2 align="center">⭐ 如果好用，请点右上角 Star</h2>
+<p align="center"><strong>比打赏更有用——顺手一颗星，仓库更好找，也更有动力继续维护。</strong></p>
 
 作者 [@Hawthorne359](https://github.com/Hawthorne359) · 许可证 [MIT](LICENSE) · 性质：**只读**（不拨号、不改路由 / 防火墙 / nft、不改 OpenClash 等代理；安装卸载都不会 `network reload`）
 
@@ -12,37 +19,51 @@
 <p align="center">
   <img src="docs/preview-path-lit.png" alt="点亮终端到出口路径（示例数据）" width="920" />
 </p>
-
 <p align="center"><sub>以上为示例数据示意，非某台现网的真实主机名。</sub></p>
 
 ---
 
-## 快速开始
+## 快速开始（一键装齐依赖 + 应用）
 
-1. 在 [Releases · v1.1.0](https://github.com/Hawthorne359/luci-app-h69k-overview-pipe/releases/tag/v1.1.0) 下载：
-   - `luci-app-h69k-overview-pipe_1.1.0_all.ipk`（推荐，opkg）
-   - 或同内容的 `.apk` 后缀副本（**不是** Android 包，同样用 `opkg install`）
-2. 传到路由器后安装：
+有人的固件很精简，缺 `python3` / `rpcd-mod-file` / `curl` 会直接打不开。**不要只装 ipk 就完事**——用下面的一键脚本，先把运行依赖装全，再装本应用，并做自检。
+
+1. 从 [Releases · v1.1.1](https://github.com/Hawthorne359/luci-app-h69k-overview-pipe/releases/tag/v1.1.1) 下载到电脑，再拷进路由器 `/tmp`：
+   - `one-click-install.sh`
+   - **opkg 固件**：`luci-app-h69k-overview-pipe_1.1.1_all.ipk`
+   - **apk 固件**（ImmortalWrt 新快照等）：`luci-app-h69k-overview-pipe_1.1.1_files.tgz`（推荐；经典 `.ipk` 不能直接 `apk add`）
+   - 同内容的 `.apk` 后缀只是下载命名副本，**不是** Android 包
+2. 在路由器上执行：
 
 ```sh
-opkg install ./luci-app-h69k-overview-pipe_1.1.0_all.ipk
+# opkg（经典 OpenWrt / 多数发行版）
+sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_all.ipk
+
+# apk（ImmortalWrt 快照等）
+sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_files.tgz
 ```
 
-3. 打开 LuCI：**状态 → 管道拓扑**
+3. 看到 `INSTALL_OK` 后，打开 LuCI：**状态 → 管道拓扑**
 
-依赖：`luci-base`、`python3-light`（opkg 一般会自动装）。**不依赖** `h69k-uplink`。包架构为 `all`，ARM / x86 共用这一份即可。
+只要补依赖、暂不装应用：
 
-校验见仓库根目录 `SHA256SUMS`。
+```sh
+sh /tmp/one-click-install.sh --deps-only
+```
+
+完整依赖表、手写 `opkg`/`apk` 命令、自检步骤见 **[DEPENDS.md](DEPENDS.md)**（务必看一眼，避免半路缺包）。
+
+包架构为 `all`，ARM / x86 共用。校验见根目录 `SHA256SUMS`。
 
 ---
 
 ## 卸载
 
 ```sh
+# opkg
 opkg remove luci-app-h69k-overview-pipe
-```
 
-也可使用 `luci-preview-package/scripts/` 下的手工安装 / 回滚脚本。只删除本应用文件，不影响其他 LuCI 页面。
+# apk 上若是文件拷贝安装：删应用文件即可（见 luci-preview-package/scripts/rollback-on-router.sh）
+```
 
 ---
 
@@ -81,6 +102,12 @@ uci commit luci
 
 ---
 
+## 1V1.1.1 相对 1V1.1.0
+
+- 一键安装脚本：自动识别 `opkg` / `apk`，装齐硬依赖与推荐依赖后再装应用并自检
+- 控制文件 `Depends` 写全：`luci-base`、`python3-light`、`python3-base`、`rpcd`、`rpcd-mod-file`、`ubus`、`uci`
+- 新增 [DEPENDS.md](DEPENDS.md) 明细；apk 固件另附 `_files.tgz`
+
 ## 1V1.1.0 相对 1V1.0.2
 
 - 无 h69k-uplink 时的 netifd 回退
@@ -94,14 +121,12 @@ uci commit luci
 
 Read-only LuCI **pipe topology** dashboard for OpenWrt / ImmortalWrt (prototyped on HinLink H69K Max). It never dials, never rewrites routes/firewall/nft, and never changes OpenClash; install/remove does **not** `network reload`.
 
-**If this helps you, please star the repo** — it helps more than anything else.
+<p align="center"><strong>⭐ If this helps you, please star the repo</strong> — it helps more than anything else.</p>
 
 ### Quick start
 
-1. Download the `.ipk` (or the same-bytes `.apk` rename — **not** Android) from [Releases · v1.1.0](https://github.com/Hawthorne359/luci-app-h69k-overview-pipe/releases/tag/v1.1.0).
-2. `opkg install ./luci-app-h69k-overview-pipe_1.1.0_all.ipk`
-3. LuCI → **Status → Pipe topology** (菜单文案以固件语言为准)
+1. Download from [Releases · v1.1.1](https://github.com/Hawthorne359/luci-app-h69k-overview-pipe/releases/tag/v1.1.1): `one-click-install.sh` plus the `.ipk` (opkg) or `_files.tgz` (apk-based ImmortalWrt snapshots).
+2. On the router: `sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_all.ipk` (or the `_files.tgz` on apk).
+3. LuCI → **Status → Pipe topology** (menu label follows firmware language)
 
-`Architecture: all` — one package for ARM and x86. Optional refresh tuning via UCI `luci.h69k_pipe` (`rate_ms` / `status_ms`); see the Chinese section above for exact commands. Compatibility notes: [COMPAT.md](COMPAT.md).
-
-Screenshots above use **sample/fixture data**, not a live LAN dump.
+`Architecture: all`. Full dependency list: [DEPENDS.md](DEPENDS.md). Compatibility: [COMPAT.md](COMPAT.md). Screenshots use **sample/fixture data**.

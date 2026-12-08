@@ -1,9 +1,5 @@
 21882dc74608e1e00cf662511541a6ceb1cf77b71e643cae9072813910132530  luci-app-h69k-overview-pipe_1.1.0_all.ipk
 21882dc74608e1e00cf662511541a6ceb1cf77b71e643cae9072813910132530  luci-app-h69k-overview-pipe_1.1.0_all.apk
-363de352de71c33297bd6208f2b56e37a8aac339073c639d6fe479fac97b2ef5  luci-preview-package/files/usr/libexec/h69k-overview-pipe-rate
-54da27520354e1a1fa73a3f1b483f0305c57d764e9372f3e2d0b29efb1617993  luci-preview-package/files/usr/libexec/h69k-overview-pipe-status
-496acef4c22c0a99f26a6cad104757f7cbebe958bb1c93c6b43b50d50e4bfea0  luci-preview-package/files/usr/share/luci/menu.d/luci-app-h69k-overview-pipe.json
-03ba44dccaa623680397b7049ad71ff2c23648225c61cb624db77c5458fa966b  luci-preview-package/files/usr/share/rpcd/acl.d/luci-app-h69k-overview-pipe.json
-34137010e71abd36f3f6406fb20b88a1f0c389695746857d968cf9cf3c5c983c  luci-preview-package/files/www/luci-static/resources/h69k-overview-pipe/v36/fixture.json
-7e9683983b7e353609f0664e9bcbae915816f7949feceb95d106499b5689a3a5  luci-preview-package/files/www/luci-static/resources/h69k-overview-pipe/v36/preview.html
-fa44c8d09fface8a11456d4895a652667aff8d541b6a18d08c509701dc2bf8d3  luci-preview-package/files/www/luci-static/resources/view/h69k/overview_pipe_v36.js
+83d3cba3e96d7a2c117183b43472e00608289999838e278fc81b72743ee0395c  luci-app-h69k-overview-pipe_1.1.1_all.ipk
+83d3cba3e96d7a2c117183b43472e00608289999838e278fc81b72743ee0395c  luci-app-h69k-overview-pipe_1.1.1_all.apk
+e2cb10942aa0380d742eee40d2741e964509e78960f6954b336f69779979fd2a  luci-app-h69k-overview-pipe_1.1.1_files.tgz
