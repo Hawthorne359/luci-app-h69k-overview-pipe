@@ -1,0 +1,13 @@
+{
+	"admin/status/h69k_overview_pipe": {
+		"title": "管道拓扑",
+		"order": 2,
+		"action": {
+			"type": "view",
+			"path": "h69k/overview_pipe_v36"
+		},
+		"depends": {
+			"acl": [ "luci-app-h69k-overview-pipe" ]
+		}
+	}
+}

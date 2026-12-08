@@ -1,0 +1,8 @@
+Package: luci-app-h69k-overview-pipe
+Version: 1.1.0
+Depends: luci-base, python3-light
+Section: luci
+Architecture: all
+Maintainer: Hawthorne359 <https://github.com/Hawthorne359>
+Source: https://github.com/Hawthorne359/luci-app-h69k-overview-pipe
+Description: 数据管道 1V1.1.0 — H69K/OpenWrt read-only pipe topology LuCI view (@Hawthorne359). Does not change forwarding/OC/nft.

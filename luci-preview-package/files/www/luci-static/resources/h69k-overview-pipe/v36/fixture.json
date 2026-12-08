@@ -1,0 +1,438 @@
+{
+  "_meta": {
+    "label": "离线夹具",
+    "version": "1V1.1.0",
+    "note": "展示用有上联精彩数据 v6；字段合同：rx=进入路由器，tx=离开路由器。局域网下载写在 tx（MacBook ↓286↑42）。出口用上联自身计数。闲置上联计数/rtt 为 null。services 为预览占位，尚未进契约。非现网。",
+    "poll_ms": 4000,
+    "visibility": "pause_when_hidden",
+    "release": "1V1.1.0",
+    "author": "@Hawthorne359"
+  },
+  "ts": 1765080000,
+  "has_default_route": true,
+  "path_uplink": "cell",
+  "services": {
+    "adblock": {
+      "enabled": true,
+      "running": true,
+      "rule_count": 18420
+    },
+    "openclash": {
+      "enabled": true,
+      "running": true,
+      "mode": "rule",
+      "group": "PROXY",
+      "node_name": "示例节点"
+    }
+  },
+  "nodes": [
+    {
+      "id": "internet",
+      "kind": "internet",
+      "label": "Internet",
+      "role": null,
+      "color_key": "internet"
+    },
+    {
+      "id": "cell",
+      "kind": "uplink",
+      "label": "5G · 中国移动",
+      "role": "uplink",
+      "iface": "wwan0",
+      "color_key": "cell",
+      "active": true
+    },
+    {
+      "id": "wan",
+      "kind": "uplink",
+      "label": "ETH2 · 有线 WAN",
+      "role": "uplink",
+      "iface": "eth2",
+      "color_key": "wan",
+      "active": false
+    },
+    {
+      "id": "usb",
+      "kind": "uplink",
+      "label": "手机有线热点",
+      "role": "uplink",
+      "iface": "usb0",
+      "color_key": "usb",
+      "active": false
+    },
+    {
+      "id": "tether",
+      "kind": "uplink",
+      "label": "手机无线热点",
+      "role": "uplink",
+      "iface": "wlan-tether",
+      "color_key": "tether",
+      "active": false
+    },
+    {
+      "id": "h69k",
+      "kind": "router",
+      "label": "H69K",
+      "role": "core",
+      "color_key": "h69k"
+    },
+    {
+      "id": "br-lan",
+      "kind": "bridge",
+      "label": "br-lan",
+      "role": null,
+      "color_key": "brlan"
+    },
+    {
+      "id": "eth0",
+      "kind": "port",
+      "label": "ETH0",
+      "role": "lan",
+      "iface": "eth0",
+      "color_key": "eth0"
+    },
+    {
+      "id": "eth1",
+      "kind": "port",
+      "label": "ETH1",
+      "role": "lan",
+      "iface": "eth1",
+      "color_key": "eth1"
+    },
+    {
+      "id": "wifi-h69k-5g",
+      "kind": "wifi_ap",
+      "label": "H69K-5G",
+      "role": "ap",
+      "ssid": "H69K-5G",
+      "color_key": "wifi-h69k-5g"
+    },
+    {
+      "id": "tailscale",
+      "kind": "vnet",
+      "label": "Tailscale",
+      "role": "vnet",
+      "iface": "tailscale0",
+      "color_key": "tailscale"
+    }
+  ],
+  "edges": [
+    {
+      "id": "cell-internet",
+      "from": "cell",
+      "to": "internet",
+      "role": "uplink",
+      "rx_bps": 1843200,
+      "tx_bps": 412800,
+      "rtt_ms": 28
+    },
+    {
+      "id": "wan-internet",
+      "from": "wan",
+      "to": "internet",
+      "role": "uplink",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "usb-internet",
+      "from": "usb",
+      "to": "internet",
+      "role": "uplink",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "tether-internet",
+      "from": "tether",
+      "to": "internet",
+      "role": "uplink",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-cell",
+      "from": "h69k",
+      "to": "cell",
+      "role": "uplink_attach",
+      "rx_bps": 1843200,
+      "tx_bps": 412800,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-wan",
+      "from": "h69k",
+      "to": "wan",
+      "role": "uplink_attach",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-usb",
+      "from": "h69k",
+      "to": "usb",
+      "role": "uplink_attach",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-tether",
+      "from": "h69k",
+      "to": "tether",
+      "role": "uplink_attach",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-eth0",
+      "from": "h69k",
+      "to": "eth0",
+      "role": "lan_port",
+      "rx_bps": 128400,
+      "tx_bps": 956000,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-eth1",
+      "from": "h69k",
+      "to": "eth1",
+      "role": "lan_port",
+      "rx_bps": 18000,
+      "tx_bps": 42000,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-wifi",
+      "from": "h69k",
+      "to": "wifi-h69k-5g",
+      "role": "wifi_ap",
+      "rx_bps": 98000,
+      "tx_bps": 612000,
+      "rtt_ms": null
+    },
+    {
+      "id": "h69k-tailscale",
+      "from": "h69k",
+      "to": "tailscale",
+      "role": "vnet",
+      "rx_bps": 3100,
+      "tx_bps": 8200,
+      "rtt_ms": null
+    },
+    {
+      "id": "wifi-aa11",
+      "from": "wifi-h69k-5g",
+      "to": "aa:bb:cc:11:22:01",
+      "role": "client",
+      "rx_bps": 42000,
+      "tx_bps": 286000,
+      "rtt_ms": null
+    },
+    {
+      "id": "wifi-aa12",
+      "from": "wifi-h69k-5g",
+      "to": "aa:bb:cc:11:22:02",
+      "role": "client",
+      "rx_bps": 28000,
+      "tx_bps": 154000,
+      "rtt_ms": null
+    },
+    {
+      "id": "wifi-aa13",
+      "from": "wifi-h69k-5g",
+      "to": "aa:bb:cc:11:22:03",
+      "role": "client",
+      "rx_bps": 16000,
+      "tx_bps": 98000,
+      "rtt_ms": null
+    },
+    {
+      "id": "wifi-aa14",
+      "from": "wifi-h69k-5g",
+      "to": "aa:bb:cc:11:22:04",
+      "role": "client",
+      "rx_bps": 9000,
+      "tx_bps": 52000,
+      "rtt_ms": null
+    },
+    {
+      "id": "wifi-aa15",
+      "from": "wifi-h69k-5g",
+      "to": "aa:bb:cc:11:22:05",
+      "role": "client",
+      "rx_bps": 3000,
+      "tx_bps": 22000,
+      "rtt_ms": null
+    },
+    {
+      "id": "eth0-c1",
+      "from": "eth0",
+      "to": "de:ad:be:ef:00:01",
+      "role": "client",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "eth0-c2",
+      "from": "eth0",
+      "to": "de:ad:be:ef:00:02",
+      "role": "client",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "eth1-c3",
+      "from": "eth1",
+      "to": "de:ad:be:ef:00:03",
+      "role": "client",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "unk-c4",
+      "from": null,
+      "to": "de:ad:be:ef:00:04",
+      "role": "client",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "ts-r1",
+      "from": "tailscale",
+      "to": "ts:node:office",
+      "role": "vnet_peer",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    },
+    {
+      "id": "ts-r2",
+      "from": "tailscale",
+      "to": "ts:node:home-nas",
+      "role": "vnet_peer",
+      "rx_bps": null,
+      "tx_bps": null,
+      "rtt_ms": null
+    }
+  ],
+  "clients": [
+    {
+      "id": "aa:bb:cc:11:22:01",
+      "hostname": "MacBook-Pro",
+      "parent": "wifi-h69k-5g",
+      "medium": "wifi",
+      "color_key": "cli-mac",
+      "rx_bps": 42000,
+      "tx_bps": 286000
+    },
+    {
+      "id": "aa:bb:cc:11:22:02",
+      "hostname": "iPhone-15",
+      "parent": "wifi-h69k-5g",
+      "medium": "wifi",
+      "color_key": "cli-iphone",
+      "rx_bps": 28000,
+      "tx_bps": 154000
+    },
+    {
+      "id": "aa:bb:cc:11:22:03",
+      "hostname": "iPad-Air",
+      "parent": "wifi-h69k-5g",
+      "medium": "wifi",
+      "color_key": "cli-ipad",
+      "rx_bps": 16000,
+      "tx_bps": 98000
+    },
+    {
+      "id": "aa:bb:cc:11:22:04",
+      "hostname": "Apple-TV",
+      "parent": "wifi-h69k-5g",
+      "medium": "wifi",
+      "color_key": "cli-tv",
+      "rx_bps": 9000,
+      "tx_bps": 52000
+    },
+    {
+      "id": "aa:bb:cc:11:22:05",
+      "hostname": "HomePod",
+      "parent": "wifi-h69k-5g",
+      "medium": "wifi",
+      "color_key": "cli-homepod",
+      "rx_bps": 3000,
+      "tx_bps": 22000
+    },
+    {
+      "id": "de:ad:be:ef:00:01",
+      "hostname": "NAS-Synology",
+      "parent": "eth0",
+      "medium": "wired",
+      "color_key": "cli-nas",
+      "rx_bps": null,
+      "tx_bps": null
+    },
+    {
+      "id": "de:ad:be:ef:00:02",
+      "hostname": "Desktop-PC",
+      "parent": "eth0",
+      "medium": "wired",
+      "color_key": "cli-pc",
+      "rx_bps": null,
+      "tx_bps": null
+    },
+    {
+      "id": "de:ad:be:ef:00:03",
+      "hostname": "Printer-Brother",
+      "parent": "eth1",
+      "medium": "wired",
+      "color_key": "cli-printer",
+      "rx_bps": null,
+      "tx_bps": null
+    },
+    {
+      "id": "de:ad:be:ef:00:04",
+      "hostname": "Unknown-Wired",
+      "parent": null,
+      "medium": "wired",
+      "color_key": "cli-unknown",
+      "rx_bps": null,
+      "tx_bps": null
+    },
+    {
+      "id": "ts:node:office",
+      "hostname": "office-mac",
+      "parent": "tailscale",
+      "medium": "vnet",
+      "color_key": "ts-office",
+      "rx_bps": null,
+      "tx_bps": null
+    },
+    {
+      "id": "ts:node:home-nas",
+      "hostname": "home-nas",
+      "parent": "tailscale",
+      "medium": "vnet",
+      "color_key": "ts-nas",
+      "rx_bps": null,
+      "tx_bps": null
+    }
+  ],
+  "features": {
+    "tailscale": true,
+    "openclash": true
+  },
+  "lan_ports_present": [
+    "eth0",
+    "eth1",
+    "wifi"
+  ]
+}

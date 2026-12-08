@@ -1,0 +1,1317 @@
+#!/bin/sh
+# Read-only status for luci-app-h69k-overview-pipe (v36 + T-69 rate).
+# Emits overview-pipe fixture-shaped JSON. Never mutates network / OC / nft / dial.
+# Never prints passwords, keys, subscription URLs, IMEI, or ICCID.
+# Subcommands: status | rate | rate-start | rate-stop
+set -eu
+
+cmd=${1:-status}
+LIVE_JSON=/tmp/h69k-overview-pipe-rate.live.json
+HB=/tmp/h69k-overview-pipe-rate.heartbeat
+RATE_BIN=/usr/libexec/h69k-overview-pipe-rate
+
+case "$cmd" in
+  rate)
+    # Fast path: heartbeat + dump precomputed live rates (shell only when daemon up)
+    touch "$HB" 2>/dev/null || true
+    PIDF=/tmp/h69k-overview-pipe-rate.pid
+    alive=0
+    if [ -f "$PIDF" ]; then
+      if kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+        alive=1
+      fi
+    fi
+    if [ "$alive" -eq 0 ] && [ -x "$RATE_BIN" ]; then
+      "$RATE_BIN" start >/dev/null 2>&1 || true
+    fi
+    if [ -f "$LIVE_JSON" ]; then
+      cat "$LIVE_JSON"
+    else
+      echo '{"ok":false,"error":"rate-cold","_source":"h69k-overview-pipe-status"}'
+    fi
+    exit 0
+    ;;
+  rate-start)
+    touch "$HB" 2>/dev/null || true
+    if [ -x "$RATE_BIN" ]; then
+      exec "$RATE_BIN" start
+    fi
+    echo '{"ok":false,"error":"rate-bin-missing"}'
+    exit 0
+    ;;
+  rate-stop)
+    if [ -x "$RATE_BIN" ]; then
+      exec "$RATE_BIN" stop
+    fi
+    echo '{"ok":true,"stopped":false}'
+    exit 0
+    ;;
+  status) ;;
+  *)
+    echo '{"ok":false,"error":"read-only; status|rate|rate-start|rate-stop"}'
+    exit 0
+    ;;
+esac
+
+UPLINK_STATUS=/var/run/h69k-uplink.status.json
+RATE_CACHE=/tmp/h69k-overview-pipe-rate.cache
+RATE_LIVE=/tmp/h69k-overview-pipe-rate.live.json
+RATE_LOCK=/tmp/h69k-overview-pipe-rate.lock
+FLOW_HELPER=/usr/libexec/h69k-flow-topo
+
+# Prefer python3 for JSON merge; fall back to minimal shell JSON if missing.
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$UPLINK_STATUS" "$RATE_CACHE" "$FLOW_HELPER" "$RATE_LIVE" "$RATE_LOCK" <<'PY'
+import json, os, sys, time, subprocess, fcntl
+
+uplink_path, rate_cache, flow_helper = sys.argv[1], sys.argv[2], sys.argv[3]
+rate_live = sys.argv[4] if len(sys.argv) > 4 else "/tmp/h69k-overview-pipe-rate.live.json"
+rate_lock = sys.argv[5] if len(sys.argv) > 5 else "/tmp/h69k-overview-pipe-rate.lock"
+
+# Map uplink-status link keys → overview-pipe node ids
+LINK_MAP = {"cell": "cell", "wan": "wan", "usb": "usb", "sta": "tether"}
+# Default iface guess when status omits device
+IFACE_FALLBACK = {
+    "cell": ["wwan0_1", "wwan0"],
+    "wan": ["eth2", "wan"],
+    "usb": ["usb0", "eth3", "rndis0"],
+    "tether": ["wlan-tether", "phy1-sta0", "rax0"],
+}
+LAN_IFACES = {
+    "eth0": "eth0",
+    "eth1": "eth1",
+    "wifi": ["phy1-ap0", "wlan0", "rax1"],
+    "tailscale": ["tailscale0"],
+    "br-lan": ["br-lan"],
+}
+
+def read_json(path):
+    try:
+        with open(path, "r") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+def read_counter(dev, name):
+    try:
+        with open("/sys/class/net/%s/statistics/%s" % (dev, name)) as f:
+            return int(f.read().strip())
+    except Exception:
+        return None
+
+def uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except Exception:
+        return None
+
+def pick_dev(candidates):
+    if isinstance(candidates, str):
+        candidates = [candidates]
+    for d in candidates or []:
+        if d and d != "—" and os.path.isdir("/sys/class/net/%s" % d):
+            return d
+    return None
+
+def _lock_cache():
+    fd = open(rate_lock, "a+")
+    fcntl.flock(fd.fileno(), fcntl.LOCK_EX)
+    return fd
+
+def _unlock_cache(fd):
+    try:
+        fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
+    finally:
+        fd.close()
+
+def live_rates_fresh(max_age=1.25):
+    """Prefer daemon live.json when fresh — avoid competing cache writes."""
+    try:
+        live = read_json(rate_live) or {}
+        if not live.get("ok"):
+            return None
+        uts = live.get("uptime_ts")
+        now = uptime()
+        if uts is None or now is None:
+            return None
+        if not (0 <= (now - float(uts)) <= max_age):
+            return None
+        return live
+    except Exception:
+        return None
+
+def rate_table(devs):
+    """Two-sample delta via /tmp cache. No sleep. Missing → null (never invent 0).
+    Preserves sta_ts/stations. Uses flock. Min dt 0.05s (was 0.2)."""
+    now = uptime()
+    fd = None
+    try:
+        fd = _lock_cache()
+    except Exception:
+        fd = None
+    try:
+        prev = read_json(rate_cache) or {}
+        prev_ts = prev.get("ts")
+        prev_if = prev.get("ifaces") or {}
+        dt = (now - float(prev_ts)) if (now is not None and prev_ts is not None) else None
+        ok_dt = dt is not None and 0.05 <= dt <= 60.0
+        new_if = {}
+        out = {}
+        for dev in sorted(set([d for d in devs if d])):
+            if not os.path.isdir("/sys/class/net/%s" % dev):
+                continue
+            rx, tx = read_counter(dev, "rx_bytes"), read_counter(dev, "tx_bytes")
+            if rx is None or tx is None:
+                continue
+            new_if[dev] = {"rx": rx, "tx": tx}
+            rx_bps = tx_bps = None
+            old = prev_if.get(dev) if isinstance(prev_if.get(dev), dict) else None
+            if ok_dt and old is not None:
+                try:
+                    prx, ptx = int(old["rx"]), int(old["tx"])
+                    if rx >= prx and tx >= ptx:
+                        rx_bps = int((rx - prx) / dt)
+                        tx_bps = int((tx - ptx) / dt)
+                except Exception:
+                    pass
+            out[dev] = {"rx_bps": rx_bps, "tx_bps": tx_bps}
+        try:
+            tmp = rate_cache + ".new"
+            keep_sta = (prev.get("stations") if isinstance(prev.get("stations"), dict) else {})
+            keep_sta_ts = prev.get("sta_ts")
+            payload = {"ts": now, "ifaces": new_if, "stations": keep_sta}
+            if keep_sta_ts is not None:
+                payload["sta_ts"] = keep_sta_ts
+            with open(tmp, "w") as f:
+                json.dump(payload, f, separators=(",", ":"))
+            os.replace(tmp, rate_cache)
+        except Exception:
+            pass
+        return out
+    finally:
+        if fd is not None:
+            _unlock_cache(fd)
+
+def _carrier_up(dev):
+    try:
+        with open("/sys/class/net/%s/operstate" % dev) as f:
+            return f.read().strip() == "up"
+    except Exception:
+        return False
+
+def _is_usb_bus(dev):
+    try:
+        return "usb" in os.path.realpath("/sys/class/net/%s/device" % dev).lower()
+    except Exception:
+        try:
+            # some drivers symlink device under uevent path
+            return "usb" in os.path.realpath("/sys/class/net/%s" % dev).lower()
+        except Exception:
+            return False
+
+def _is_wireless(dev):
+    return (
+        os.path.isdir("/sys/class/net/%s/wireless" % dev)
+        or os.path.exists("/sys/class/net/%s/phy80211" % dev)
+    )
+
+def _default_route_dev():
+    try:
+        r = subprocess.run(
+            ["ip", "-4", "route", "show", "default"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2,
+        )
+        text = (r.stdout or b"").decode("utf-8", "replace")
+        for tok in text.replace("\n", " ").split():
+            pass
+        parts = text.replace("\n", " ").split()
+        if "dev" in parts:
+            i = parts.index("dev")
+            if i + 1 < len(parts):
+                return parts[i + 1]
+    except Exception:
+        pass
+    try:
+        with open("/proc/net/route") as f:
+            next(f)
+            for line in f:
+                fields = line.split()
+                if len(fields) >= 3 and fields[1] == "00000000":
+                    return fields[0]
+    except Exception:
+        pass
+    return None
+
+def _uci_get_raw(key):
+    try:
+        r = subprocess.run(
+            ["uci", "-q", "get", key],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2,
+        )
+        if r.returncode != 0:
+            return None
+        v = r.stdout.decode("utf-8", "replace").strip()
+        return v if v != "" else None
+    except Exception:
+        return None
+
+def read_poll_settings():
+    """UCI poll contract: luci.h69k_pipe.* or h69k_flow.@poll[0].*; defaults match live 25/500."""
+    rate_ms, status_ms, rtt_probe_ms = 25, 500, None
+    def _int_from(*keys):
+        for k in keys:
+            raw = _uci_get_raw(k)
+            if raw is None:
+                continue
+            try:
+                return int(float(raw))
+            except Exception:
+                continue
+        return None
+    v = _int_from("luci.h69k_pipe.rate_ms", "h69k_flow.@poll[0].rate_ms")
+    if v is not None:
+        rate_ms = max(25, min(v, 5000))
+    v = _int_from("luci.h69k_pipe.status_ms", "h69k_flow.@poll[0].status_ms")
+    if v is not None:
+        status_ms = max(250, min(v, 30000))
+    v = _int_from("luci.h69k_pipe.rtt_probe_ms", "h69k_flow.@poll[0].rtt_probe_ms")
+    if v is not None:
+        rtt_probe_ms = max(1000, min(v, 600000))
+    out = {"rate_ms": rate_ms, "status_ms": status_ms}
+    if rtt_probe_ms is not None:
+        out["rtt_probe_ms"] = rtt_probe_ms
+    return out
+
+def infer_uplinks_from_netifd():
+    """Synthesize minimal h69k-uplink.status.json-like dict when daemon file is absent.
+    Read-only: ubus network.interface dump + default route + sysfs. Never invent ghost ports.
+    """
+    SKIP = {"lo", "br-lan", "docker0", "tailscale0", "sit0", "gre0", "tunl0", "ip6tnl0", "teql0"}
+    dump = None
+    try:
+        r = subprocess.run(
+            ["ubus", "call", "network.interface", "dump"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        if r.returncode == 0:
+            dump = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+    except Exception:
+        dump = None
+    ifaces = (dump or {}).get("interface") or []
+    wan_devs, cell_devs = set(), set()
+    proto_devs = {}
+    for iface in ifaces:
+        if not isinstance(iface, dict):
+            continue
+        name = iface.get("interface") or ""
+        proto = (iface.get("proto") or "").lower()
+        for k in ("l3_device", "device", "ifname"):
+            d = iface.get(k)
+            if not d or d in ("—",):
+                continue
+            proto_devs[d] = proto
+            if name == "wan" or name.startswith("wan"):
+                wan_devs.add(d)
+            if proto in ("qmi", "ncm", "mbim", "modemmanager"):
+                cell_devs.add(d)
+    try:
+        net_dirs = os.listdir("/sys/class/net")
+    except Exception:
+        net_dirs = []
+    present_devs = {"cell": [], "wan": [], "usb": [], "tether": []}
+
+    def _add(cls, dev):
+        if dev and dev not in present_devs[cls] and os.path.isdir("/sys/class/net/%s" % dev):
+            present_devs[cls].append(dev)
+
+    for dev in sorted(net_dirs):
+        if dev in SKIP or dev.startswith("br-") or dev.startswith("docker") or dev.startswith("veth"):
+            continue
+        if not os.path.isdir("/sys/class/net/%s" % dev):
+            continue
+        # tether: wireless STA client
+        if ("-sta" in dev) or dev.startswith("phy") and "sta" in dev:
+            _add("tether", dev)
+            continue
+        if dev.startswith("wlan") and "sta" in dev:
+            _add("tether", dev)
+            continue
+        # cell
+        if dev.startswith("wwan") or dev.startswith("rmnet") or dev in cell_devs:
+            _add("cell", dev)
+            continue
+        proto = (proto_devs.get(dev) or "")
+        if proto in ("qmi", "ncm", "mbim", "modemmanager"):
+            _add("cell", dev)
+            continue
+        # usb share (RNDIS / iPhone) — usb bus, not modem data
+        if _is_usb_bus(dev) and not _is_wireless(dev) and not (dev.startswith("wwan") or dev in cell_devs):
+            _add("usb", dev)
+            continue
+        # wan role from netifd
+        if dev in wan_devs:
+            _add("wan", dev)
+            continue
+
+    def_dev = _default_route_dev()
+    if def_dev in SKIP:
+        def_dev = None
+    if def_dev and os.path.isdir("/sys/class/net/%s" % def_dev):
+        already = any(def_dev in lst for lst in present_devs.values())
+        if not already:
+            if def_dev.startswith("wwan") or def_dev.startswith("rmnet") or def_dev in cell_devs:
+                _add("cell", def_dev)
+            elif ("-sta" in def_dev) or (def_dev.startswith("wlan") and "sta" in def_dev):
+                _add("tether", def_dev)
+            elif _is_usb_bus(def_dev) and not _is_wireless(def_dev):
+                _add("usb", def_dev)
+            elif not _is_wireless(def_dev):
+                _add("wan", def_dev)
+
+    LABEL = {"cell": "蜂窝", "wan": "有线WAN", "usb": "USB手机共享", "tether": "手机热点STA"}
+    links = {}
+    for dst, src in (("cell", "cell"), ("wan", "wan"), ("usb", "usb"), ("tether", "sta")):
+        devs = present_devs[dst]
+        if not devs:
+            continue
+        pick = def_dev if def_dev in devs else pick_dev(devs)
+        if not pick:
+            continue
+        # Fallback presence: iface exists → candidate (matches "口在才进列表").
+        # Lighting still driven by selected/path; rates prefer path.
+        links[src] = {
+            "up": True,
+            "device": pick,
+            "label": LABEL[dst],
+            "healthy": True if pick == def_dev else None,
+        }
+
+    selected = None
+    if def_dev:
+        for dst, src in (("cell", "cell"), ("wan", "wan"), ("usb", "usb"), ("tether", "sta")):
+            L = links.get(src) or {}
+            if L.get("device") == def_dev:
+                selected = src
+                break
+    return {
+        "links": links,
+        "selected": selected,
+        "mode": selected,
+        "selection_active": bool(def_dev and selected),
+        "_inferred": True,
+    }
+
+# Prefer live h69k-uplink daemon status; only infer when file missing/empty.
+up = read_json(uplink_path)
+if not isinstance(up, dict):
+    up = {}
+_links = up.get("links")
+if not isinstance(_links, dict) or not _links:
+    up = infer_uplinks_from_netifd()
+links = up.get("links") or {}
+poll = read_poll_settings()
+
+present = []
+node_meta = {}
+dev_for = {}
+for src, dst in LINK_MAP.items():
+    L = links.get(src) or {}
+    is_up = bool(L.get("up"))
+    # present = carrier/up true (available candidate)
+    if is_up:
+        present.append(dst)
+    dev = L.get("device") if L.get("device") not in (None, "", "—") else None
+    if not dev:
+        dev = pick_dev(IFACE_FALLBACK.get(dst))
+    if is_up and dev:
+        dev_for[dst] = dev
+    rtt = L.get("rtt_ms")
+    try:
+        rtt_v = float(rtt) if rtt is not None else None
+    except Exception:
+        rtt_v = None
+    if rtt_v is not None and rtt_v < 1:
+        rtt_v = None  # show — when <1ms / noise
+    node_meta[dst] = {
+        "id": dst,
+        "kind": "uplink",
+        "role": "uplink",
+        "active": False,
+        "up": is_up,
+        "present": is_up,
+        "iface": dev,
+        "healthy": L.get("healthy"),
+        "rtt_ms": rtt_v,
+        "label": L.get("label"),
+    }
+
+# path_uplink from selected / mode with mapping
+sel = up.get("selected") or up.get("mode")
+path = LINK_MAP.get(sel) if sel in LINK_MAP else None
+if path is None and sel in ("cell", "wan", "usb", "tether"):
+    path = sel
+# if selected not present but something is up, keep selected anyway when selection_active
+has_default = bool(path) and (path in present or bool(up.get("selection_active")))
+if path and path not in present and has_default:
+    # still show the card for the active egress even if status flap
+    present = list(dict.fromkeys(present + [path]))
+
+for n in node_meta.values():
+    n["active"] = bool(path and n["id"] == path and has_default)
+
+# Also sample LAN ifaces for optional edges
+for key, cands in LAN_IFACES.items():
+    d = pick_dev(cands if isinstance(cands, list) else [cands])
+    if d:
+        dev_for[key] = d
+
+# ---- features / lan port presence (omit ghosts on non-H69K / no-TS boxes) ----
+def detect_tailscale_feature():
+    """True only when tailscale0 (or equiv) exists AND the daemon is running."""
+    has_iface = bool(pick_dev(["tailscale0"]))
+    if not has_iface:
+        return False
+    running = False
+    try:
+        r = subprocess.run(["pidof", "tailscaled"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1)
+        running = (r.returncode == 0)
+    except Exception:
+        running = False
+    if not running:
+        try:
+            r = subprocess.run(["tailscale", "status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+            running = (r.returncode == 0 and bool((r.stdout or b"").strip()))
+        except Exception:
+            running = False
+    return bool(has_iface and running)
+
+feat_ts = detect_tailscale_feature()
+features = {"tailscale": bool(feat_ts)}
+# drop TS from rate sampling when feature off
+if not feat_ts:
+    dev_for.pop("tailscale", None)
+
+lan_ports_present = []
+for key in ("eth0", "eth1"):
+    if pick_dev(LAN_IFACES.get(key)):
+        lan_ports_present.append(key)
+if pick_dev(LAN_IFACES.get("wifi")):
+    lan_ports_present.append("wifi")
+# prune missing LAN keys from dev_for so rate edges stay honest
+for key in ("eth0", "eth1", "wifi"):
+    if key == "wifi":
+        want = "wifi" in lan_ports_present
+    else:
+        want = key in lan_ports_present
+    if not want:
+        dev_for.pop(key, None)
+
+live = live_rates_fresh()
+if live is not None:
+    # Map live iface bps → rates dict; skip competing sample
+    rates = {}
+    for key, dev in list(dev_for.items()):
+        info = (live.get("ifaces") or {}).get(dev) or {}
+        rates[dev] = {"rx_bps": info.get("rx_bps"), "tx_bps": info.get("tx_bps")}
+    # also index by edge ids for later client merge
+    live_edge = {e.get("id"): e for e in (live.get("edges") or []) if isinstance(e, dict) and e.get("id")}
+    live_cli = {c.get("id"): c for c in (live.get("clients") or []) if isinstance(c, dict) and c.get("id")}
+else:
+    rates = rate_table(list(dev_for.values()))
+    live_edge, live_cli = {}, {}
+
+def bps_pair(dev):
+    if not dev:
+        return None, None
+    r = rates.get(dev) or {}
+    return r.get("rx_bps"), r.get("tx_bps")
+
+edges = []
+# uplink ↔ internet
+for uid in ("cell", "wan", "usb", "tether"):
+    meta = node_meta.get(uid) or {}
+    rx = tx = rtt = None
+    if meta.get("up") or (uid == path):
+        rx, tx = bps_pair(dev_for.get(uid))
+    if uid == path and meta.get("rtt_ms") is not None:
+        rtt = meta["rtt_ms"]
+    edges.append({
+        "id": "%s-internet" % uid,
+        "from": uid, "to": "internet", "role": "uplink",
+        "rx_bps": rx, "tx_bps": tx, "rtt_ms": rtt if uid == path else None,
+    })
+    # h69k ↔ uplink (same counters when known; null when absent)
+    edges.append({
+        "id": "h69k-%s" % uid,
+        "from": "h69k", "to": uid, "role": "uplink-arm",
+        "rx_bps": rx if (meta.get("up") or uid == path) else None,
+        "tx_bps": tx if (meta.get("up") or uid == path) else None,
+        "rtt_ms": None,
+    })
+
+# LAN edges — only for ports that exist on this box; TS only when features.tailscale
+for eid, key in (("h69k-eth0", "eth0"), ("h69k-eth1", "eth1"), ("h69k-wifi", "wifi")):
+    if key == "wifi":
+        if "wifi" not in lan_ports_present:
+            continue
+    elif key not in lan_ports_present:
+        continue
+    rx, tx = bps_pair(dev_for.get(key))
+    edges.append({"id": eid, "from": "h69k", "to": key if key != "wifi" else "wifi-h69k-5g",
+                  "rx_bps": rx, "tx_bps": tx, "rtt_ms": None})
+if feat_ts:
+    rx, tx = bps_pair(dev_for.get("tailscale"))
+    edges.append({"id": "h69k-tailscale", "from": "h69k", "to": "tailscale",
+                  "rx_bps": rx, "tx_bps": tx, "rtt_ms": None})
+
+# T-69: do NOT call flow-topo synchronously — it blocks 2–4s and starves rate polling.
+flow_note = "flow-skipped-t69"
+if live_edge:
+    by = {e["id"]: e for e in edges}
+    for eid, info in live_edge.items():
+        e = by.get(eid)
+        if not e: continue
+        if "rx_bps" in info: e["rx_bps"] = info.get("rx_bps")
+        if "tx_bps" in info: e["tx_bps"] = info.get("tx_bps")
+
+nodes = [
+    {"id": "internet", "kind": "internet", "label": "Internet", "role": None},
+]
+for uid in ("cell", "wan", "usb", "tether"):
+    m = node_meta.get(uid) or {"id": uid, "active": False, "up": False, "present": False}
+    nodes.append({
+        "id": uid, "kind": "uplink", "role": "uplink",
+        "active": m.get("active"), "up": m.get("up"), "present": m.get("present"),
+        "iface": m.get("iface"), "label": m.get("label"), "color_key": uid,
+    })
+nodes.append({"id": "h69k", "kind": "router", "label": "H69K", "role": "core"})
+
+# t937: services — read-only live probes (出网处理 card). Never writes config, never reloads anything.
+#  adblock-fast: `ubus call luci.adblock-fast getInitStatus` → enabled / running / entries (rule count).
+#  OpenClash: UCI openclash.config.enable (enabled), pidof clash (running), local controller API on
+#  127.0.0.1:<cn_port> GET /configs (mode) and /proxies (groups + current selection). Secret is read from the
+#  running config only to authenticate the local GET and is never emitted.
+#  Fields we could not read stay null with unknown=true. Cached 30 s in /tmp to keep the 1 s status poll cheap.
+SVC_CACHE = "/tmp/h69k-overview-pipe-services.cache.json"
+SVC_TTL = 30
+
+def _run_json(args, timeout=3):
+    try:
+        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+        if r.returncode != 0:
+            return None
+        return json.loads(r.stdout.decode("utf-8", "replace") or "null")
+    except Exception:
+        return None
+
+def _uci_get(key):
+    try:
+        r = subprocess.run(["uci", "-q", "get", key], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+        if r.returncode != 0:
+            return None
+        v = r.stdout.decode("utf-8", "replace").strip()
+        return v if v != "" else None
+    except Exception:
+        return None
+
+def _probe_adblock():
+    ad = {"enabled": None, "running": None, "rule_count": None, "unknown": True, "source": None}
+    if os.path.exists("/etc/init.d/adblock-fast"):
+        d = _run_json(["ubus", "call", "luci.adblock-fast", "getInitStatus"], timeout=3)
+        d = (d or {}).get("adblock-fast") if isinstance(d, dict) else None
+        if isinstance(d, dict):
+            if isinstance(d.get("enabled"), bool):
+                ad["enabled"] = d["enabled"]
+            if isinstance(d.get("running"), bool):
+                ad["running"] = d["running"]
+            ent = d.get("entries")
+            if isinstance(ent, int):
+                ad["rule_count"] = ent
+            ad["source"] = "ubus:luci.adblock-fast.getInitStatus"
+    elif os.path.exists("/etc/init.d/adblock"):
+        en = _uci_get("adblock.global.adb_enabled")
+        if en in ("0", "1"):
+            ad["enabled"] = en == "1"
+            ad["source"] = "uci:adblock.global.adb_enabled"
+    ad["unknown"] = not (ad["enabled"] is not None and ad["running"] is not None and ad["rule_count"] is not None)
+    return ad
+
+def _oc_config_path():
+    p = _uci_get("openclash.config.config_path")
+    if p and os.path.exists(p):
+        return p
+    return None
+
+def _oc_yaml_scalar(path, key):
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith(key + ":"):
+                    v = line.split(":", 1)[1].strip()
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                        v = v[1:-1]
+                    return v or None
+    except Exception:
+        return None
+    return None
+
+def _oc_api_get(port, secret, path):
+    args = ["curl", "-s", "-m", "2", "http://127.0.0.1:%s%s" % (port, path)]
+    if secret:
+        args[-1:-1] = ["-H", "Authorization: Bearer " + secret]
+    return _run_json(args, timeout=3)
+
+def _probe_openclash():
+    oc = {"enabled": None, "running": None, "mode": None, "group": None, "node_name": None, "unknown": True, "source": None}
+    en = _uci_get("openclash.config.enable")
+    if en in ("0", "1"):
+        oc["enabled"] = en == "1"
+    try:
+        run = subprocess.call(["pidof", "clash"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+        oc["running"] = run
+    except Exception:
+        pass
+    cfg = _oc_config_path()
+    port = _uci_get("openclash.config.cn_port") or "9090"
+    # Secret candidates (local auth only, never emitted): the config the core was started with (-f),
+    # the running copy /etc/openclash/<basename>, the UCI dashboard password, then the UCI source file.
+    secret_cands = []
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open("/proc/%s/cmdline" % pid, "rb") as f:
+                    argv = f.read().split(b"\0")
+            except Exception:
+                continue
+            if not argv or not argv[0] or b"clash" not in os.path.basename(argv[0]):
+                continue
+            for i, a in enumerate(argv[:-1]):
+                if a == b"-f":
+                    secret_cands.append(argv[i + 1].decode("utf-8", "replace"))
+    except Exception:
+        pass
+    if cfg:
+        secret_cands.append(os.path.join("/etc/openclash", os.path.basename(cfg)))
+    secrets = []
+    for pth in secret_cands:
+        v = _oc_yaml_scalar(pth, "secret")
+        if v and v not in secrets:
+            secrets.append(v)
+    dp = _uci_get("openclash.config.dashboard_password")
+    if dp and dp not in secrets:
+        secrets.append(dp)
+    v = _oc_yaml_scalar(cfg, "secret")
+    if v and v not in secrets:
+        secrets.append(v)
+    secrets.append(None)  # try unauthenticated last
+    srcs = []
+    if oc["running"]:
+        secret = None
+        px = None
+        for cand in secrets:
+            px = _oc_api_get(port, cand, "/proxies")
+            if isinstance(px, dict) and isinstance(px.get("proxies"), dict):
+                secret = cand
+                break
+            px = None
+        c = _oc_api_get(port, secret, "/configs") if px is not None else None
+        if isinstance(c, dict) and c.get("mode"):
+            oc["mode"] = c.get("mode")
+            srcs.append("api:/configs")
+        proxies = (px or {}).get("proxies") if isinstance(px, dict) else None
+        if isinstance(proxies, dict):
+            group_types = ("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
+            master = None
+            for cand in ("Proxies", "PROXY", "Proxy", "🚀 节点选择", "GLOBAL"):
+                if cand in proxies and proxies[cand].get("type") in group_types:
+                    master = cand
+                    break
+            if master:
+                oc["group"] = master
+                now = proxies[master].get("now")
+                seen = set()
+                # follow nested group selections down to the leaf node
+                while now and now in proxies and proxies[now].get("type") in group_types and now not in seen:
+                    seen.add(now)
+                    now = proxies[now].get("now")
+                if now:
+                    oc["node_name"] = now
+                srcs.append("api:/proxies")
+    if oc["mode"] is None:
+        m = _uci_get("openclash.config.proxy_mode") or _oc_yaml_scalar(cfg, "mode")
+        if m:
+            oc["mode"] = m
+            srcs.append("uci/yaml:mode")
+    oc["source"] = "+".join(srcs) if srcs else None
+    oc["unknown"] = not all(oc[k] is not None for k in ("enabled", "running", "mode", "group", "node_name"))
+    return oc
+
+services = None
+try:
+    if os.path.exists(SVC_CACHE) and time.time() - os.path.getmtime(SVC_CACHE) < SVC_TTL:
+        with open(SVC_CACHE, "r", encoding="utf-8") as f:
+            services = json.load(f)
+except Exception:
+    services = None
+if not isinstance(services, dict) or "adblock" not in services or "openclash" not in services:
+    services = {"adblock": _probe_adblock(), "openclash": _probe_openclash()}
+    try:
+        tmp = SVC_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(services, f, ensure_ascii=False)
+        os.replace(tmp, SVC_CACHE)
+    except Exception:
+        pass
+
+# ---- hostnames: dhcp.leases + luci-rpc getHostHints ----
+def load_dhcp_names():
+    names = {}
+    try:
+        with open("/tmp/dhcp.leases") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                mac = parts[1].lower()
+                host = parts[3]
+                if host and host != "*":
+                    names[mac] = host
+    except Exception:
+        pass
+    return names
+
+def load_host_hints():
+    names = {}
+    try:
+        raw = subprocess.check_output(
+            ["ubus", "call", "luci-rpc", "getHostHints"],
+            stderr=subprocess.DEVNULL, timeout=2)
+        hints = json.loads(raw.decode("utf-8", "replace") or "{}")
+        if isinstance(hints, dict):
+            for mac, info in hints.items():
+                if not isinstance(info, dict):
+                    continue
+                n = info.get("name")
+                if n:
+                    names[mac.lower()] = n.split(".")[0]
+    except Exception:
+        pass
+    return names
+
+lease_names = load_dhcp_names()
+hint_names = load_host_hints()
+
+COLOR_PALETTE = [
+    "cli-mac", "cli-iphone", "cli-ipad", "cli-tv", "cli-homepod",
+    "cli-nas", "cli-pc", "cli-printer", "cli-unknown",
+    "ts-office", "ts-nas",
+]
+
+def color_for(mac_or_id):
+    h = 0
+    for ch in (mac_or_id or ""):
+        h = (h * 31 + ord(ch)) & 0xffffffff
+    return COLOR_PALETTE[h % len(COLOR_PALETTE)]
+
+# client-colors: spare keys used ONLY for clash reassignment (never in the MAC hash, so hashes stay stable).
+# Frontend COLORS must define each of these.
+COLOR_SPARE = ["cli-c1", "cli-c2", "cli-c3", "cli-c4", "cli-c5", "cli-c6"]
+
+def dedupe_client_colors(clients):
+    """Give every visible client a distinct color_key where the palette allows.
+
+    Order: by id (MAC / ts id). The first client holding a color keeps it; a later client
+    with the same color moves to the first free key of COLOR_PALETTE + COLOR_SPARE.
+    Deterministic for a given set of clients, so refresh keeps colors; a device only
+    changes color when another device with the same preferred color comes or goes.
+    """
+    order = COLOR_PALETTE + [k for k in COLOR_SPARE if k not in COLOR_PALETTE]
+    items = [c for c in clients if isinstance(c, dict) and c.get("color_key")]
+    items.sort(key=lambda c: str(c.get("id") or ""))
+    used = set()
+    for c in items:
+        key = c.get("color_key")
+        if key not in used:
+            used.add(key)
+            continue
+        free = next((k for k in order if k not in used), None)
+        if free is None:
+            continue  # palette exhausted: leave the clash rather than invent a key
+        c["color_key"] = free
+        used.add(free)
+    return clients
+
+def guess_color(hostname, mac):
+    hn = (hostname or "").lower()
+    if "macbook" in hn or hn.startswith("mac"):
+        return "cli-mac"
+    if "iphone" in hn:
+        return "cli-iphone"
+    if "ipad" in hn:
+        return "cli-ipad"
+    if "tv" in hn or "apple-tv" in hn:
+        return "cli-tv"
+    if "homepod" in hn:
+        return "cli-homepod"
+    if "nas" in hn or "synology" in hn:
+        return "cli-nas"
+    # client-colors: android/other brands (oppo/xiaomi/pad/phone) no longer forced to cli-pc;
+    # they fall through to the per-MAC hash below, then dedupe_client_colors() separates clashes.
+    if "print" in hn:
+        return "cli-printer"
+    return color_for(mac)
+
+def resolve_hostname(mac):
+    mac = (mac or "").lower()
+    for src in (lease_names, hint_names):
+        if mac in src and src[mac]:
+            return src[mac]
+    # try uppercase variants already normalized
+    return mac  # last resort: show mac, never invent a friendly name
+
+# ---- station rates via rate cache key sta:<mac> ----
+def station_rates(sta_bytes):
+    """sta_bytes: {mac: {rx, tx}}. Merge into rate cache under stations{}.
+    Uses sta_ts (NOT iface ts) so dt is not collapsed by rate_table rewrite."""
+    now = uptime()
+    fd = None
+    try:
+        fd = _lock_cache()
+    except Exception:
+        fd = None
+    try:
+        prev = read_json(rate_cache) or {}
+        prev_ts = prev.get("sta_ts")
+        if prev_ts is None:
+            prev_ts = prev.get("ts")  # legacy cache
+        prev_sta = prev.get("stations") or {}
+        dt = (now - float(prev_ts)) if (now is not None and prev_ts is not None) else None
+        ok_dt = dt is not None and 0.05 <= dt <= 60.0
+        new_sta = {}
+        out = {}
+        for mac, pair in sta_bytes.items():
+            rx, tx = pair.get("rx"), pair.get("tx")
+            if rx is None or tx is None:
+                continue
+            new_sta[mac] = {"rx": int(rx), "tx": int(tx)}
+            rx_bps = tx_bps = None
+            old = prev_sta.get(mac) if isinstance(prev_sta.get(mac), dict) else None
+            if ok_dt and old is not None:
+                try:
+                    prx, ptx = int(old["rx"]), int(old["tx"])
+                    if rx >= prx and tx >= ptx:
+                        rx_bps = int((rx - prx) / dt)
+                        tx_bps = int((tx - ptx) / dt)
+                except Exception:
+                    pass
+            out[mac] = {"rx_bps": rx_bps, "tx_bps": tx_bps}
+        try:
+            cur = read_json(rate_cache) or {}
+            cur["stations"] = new_sta
+            cur["sta_ts"] = now
+            if "ts" not in cur and now is not None:
+                cur["ts"] = now
+            tmp = rate_cache + ".new"
+            with open(tmp, "w") as f:
+                json.dump(cur, f, separators=(",", ":"))
+            os.replace(tmp, rate_cache)
+        except Exception:
+            pass
+        return out
+    finally:
+        if fd is not None:
+            _unlock_cache(fd)
+
+clients = []
+sta_bytes = {}
+
+# Wi-Fi associated stations from hostapd
+try:
+    raw = subprocess.check_output(
+        ["ubus", "call", "hostapd.phy1-ap0", "get_clients"],
+        stderr=subprocess.DEVNULL, timeout=2)
+    hap = json.loads(raw.decode("utf-8", "replace") or "{}")
+    cl = hap.get("clients") if isinstance(hap, dict) else None
+    if isinstance(cl, dict):
+        for mac, info in cl.items():
+            if not isinstance(info, dict):
+                continue
+            if not (info.get("assoc") or info.get("authorized")):
+                continue
+            mac_l = mac.lower()
+            b = info.get("bytes") or {}
+            try:
+                rx_b = int(b.get("rx")) if b.get("rx") is not None else None
+                tx_b = int(b.get("tx")) if b.get("tx") is not None else None
+            except Exception:
+                rx_b = tx_b = None
+            if rx_b is not None and tx_b is not None:
+                sta_bytes[mac_l] = {"rx": rx_b, "tx": tx_b}
+            host = resolve_hostname(mac_l)
+            if host == mac_l:
+                # prefer lease short name already tried; keep mac display shortened
+                host = mac_l
+            clients.append({
+                "id": mac_l,
+                "hostname": host if host != mac_l else mac_l,
+                "parent": "wifi-h69k-5g",
+                "medium": "wifi",
+                "color_key": guess_color(host if host != mac_l else "", mac_l),
+                "rx_bps": None,
+                "tx_bps": None,
+                "signal": info.get("signal"),
+            })
+except Exception:
+    pass
+
+if live_cli:
+    for c in clients:
+        r = live_cli.get(c["id"]) or {}
+        c["rx_bps"] = r.get("rx_bps")
+        c["tx_bps"] = r.get("tx_bps")
+elif sta_bytes:
+    rates_sta = station_rates(sta_bytes)
+    for c in clients:
+        r = rates_sta.get(c["id"]) or {}
+        c["rx_bps"] = r.get("rx_bps")
+        c["tx_bps"] = r.get("tx_bps")
+else:
+    for c in clients:
+        c["rx_bps"] = None
+        c["tx_bps"] = None
+# hostapd bytes: rx=from client (uplink), tx=to client (downlink)
+# fixture convention matches: rx_bps=client upload, tx_bps=client download
+
+# Tailscale peers (online only); rates from RxBytes/TxBytes if present
+# Omitted entirely when features.tailscale is false (no iface/daemon → no ghost branch).
+if feat_ts:
+    try:
+        raw = subprocess.check_output(
+            ["tailscale", "status", "--json"],
+            stderr=subprocess.DEVNULL, timeout=2)
+        ts = json.loads(raw.decode("utf-8", "replace") or "{}")
+        peers = ts.get("Peer") or {}
+        ts_bytes = {}
+        ts_entries = []
+        if isinstance(peers, dict):
+            for pid, p in peers.items():
+                if not isinstance(p, dict):
+                    continue
+                if not p.get("Online"):
+                    continue
+                host = p.get("HostName") or p.get("DNSName") or ("ts:" + str(pid)[:8])
+                if isinstance(host, str) and host.endswith("."):
+                    host = host.rstrip(".")
+                if isinstance(host, str) and "." in host:
+                    host = host.split(".")[0]
+                cid = "ts:" + (p.get("ID") or pid)
+                try:
+                    rx_b = int(p["RxBytes"]) if p.get("RxBytes") is not None else None
+                    tx_b = int(p["TxBytes"]) if p.get("TxBytes") is not None else None
+                except Exception:
+                    rx_b = tx_b = None
+                if rx_b is not None and tx_b is not None:
+                    ts_bytes[cid] = {"rx": rx_b, "tx": tx_b}
+                ts_entries.append({
+                    "id": cid,
+                    "hostname": host,
+                    "parent": "tailscale",
+                    "medium": "vnet",
+                    "color_key": "ts-office" if "mac" in host.lower() or "office" in host.lower() else (
+                        "ts-nas" if "nas" in host.lower() else color_for(cid)),
+                    "rx_bps": None,
+                    "tx_bps": None,
+                })
+        if ts_bytes:
+            now = uptime()
+            prev = read_json(rate_cache) or {}
+            prev_ts = prev.get("ts")
+            prev_sta = prev.get("stations") or {}
+            dt = (now - float(prev_ts)) if (now is not None and prev_ts is not None) else None
+            ok_dt = dt is not None and 0.2 <= dt <= 60.0
+            new_sta = dict(prev_sta)
+            for cid, pair in ts_bytes.items():
+                new_sta[cid] = {"rx": pair["rx"], "tx": pair["tx"]}
+                old = prev_sta.get(cid) if isinstance(prev_sta.get(cid), dict) else None
+                rx_bps = tx_bps = None
+                if ok_dt and old is not None:
+                    try:
+                        prx, ptx = int(old["rx"]), int(old["tx"])
+                        if pair["rx"] >= prx and pair["tx"] >= ptx:
+                            rx_bps = int((pair["rx"] - prx) / dt)
+                            tx_bps = int((pair["tx"] - ptx) / dt)
+                    except Exception:
+                        pass
+                for e in ts_entries:
+                    if e["id"] == cid:
+                        e["rx_bps"] = rx_bps
+                        e["tx_bps"] = tx_bps
+            try:
+                cur = read_json(rate_cache) or {}
+                cur["stations"] = new_sta
+                tmp = rate_cache + ".new"
+                with open(tmp, "w") as f:
+                    json.dump(cur, f, separators=(",", ":"))
+                os.replace(tmp, rate_cache)
+            except Exception:
+                pass
+        clients.extend(ts_entries)
+    except Exception:
+        pass
+
+# Final safety: drop TS-parent clients / edges if feature off (defense in depth)
+if not feat_ts:
+    clients = [c for c in clients if not (isinstance(c, dict) and c.get("parent") == "tailscale")]
+    edges = [e for e in edges if not (isinstance(e, dict) and (
+        e.get("id") in ("h69k-tailscale", "tailscale-lan") or e.get("to") == "tailscale" or e.get("from") == "tailscale"))]
+
+# Prefer real hostname over raw mac when lease had *
+for c in clients:
+    if c.get("parent") == "wifi-h69k-5g" and c.get("hostname") == c.get("id"):
+        # still mac — leave as-is (honest)
+        pass
+    elif c.get("hostname") and c["hostname"] != c["id"]:
+        # strip .lan
+        c["hostname"] = c["hostname"].replace(".lan", "")
+
+# ---- wired clients via bridge FDB (brctl showmacs) + leases/hints ----
+# OpenWrt here has no `bridge` CLI; brctl showmacs + /sys/.../brif/*/port_no is the cheap read-only path.
+# Port map today: eth0=1, eth1=2, phy1-ap0=3 (do not hardcode forever — read from sysfs).
+def bridge_port_map():
+    """iface -> decimal port no for br-lan."""
+    out = {}
+    brif = "/sys/class/net/br-lan/brif"
+    try:
+        for name in os.listdir(brif):
+            try:
+                with open(os.path.join(brif, name, "port_no")) as f:
+                    out[name] = int(f.read().strip(), 0)  # accepts 0x2 or 2
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+
+def load_wired_fdb_clients(existing_ids):
+    """Return eth0/eth1 clients from brctl showmacs. Rates left null (port totals stay on edges)."""
+    port_of = bridge_port_map()
+    eth_ports = {}
+    for iface, pno in port_of.items():
+        if iface in ("eth0", "eth1"):
+            eth_ports[pno] = iface
+    if not eth_ports:
+        return [], "no-eth-bridge-ports"
+    # own / local bridge MACs to skip
+    local = set()
+    for iface in list(eth_ports.values()) + ["br-lan", "phy1-ap0"]:
+        try:
+            with open("/sys/class/net/%s/address" % iface) as f:
+                local.add(f.read().strip().lower())
+        except Exception:
+            pass
+    entries = []
+    try:
+        raw = subprocess.check_output(
+            ["brctl", "showmacs", "br-lan"],
+            stderr=subprocess.DEVNULL, timeout=2)
+        text = raw.decode("utf-8", "replace")
+    except Exception as e:
+        return [], "brctl-showmacs-failed"
+    seen = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        # port no | mac | is local? | ageing
+        try:
+            pno = int(parts[0])
+        except Exception:
+            continue  # header
+        mac = parts[1].lower()
+        is_local = parts[2].lower() in ("yes", "true", "1")
+        if is_local:
+            continue
+        if mac in local or mac in existing_ids or mac in seen:
+            continue
+        parent = eth_ports.get(pno)
+        if not parent:
+            continue  # wifi / other bridge ports — hostapd owns wifi
+        seen.add(mac)
+        host = resolve_hostname(mac)
+        if host.endswith(".lan"):
+            host = host[:-4]
+        entries.append({
+            "id": mac,
+            "hostname": host if host != mac else mac,
+            "parent": parent,
+            "medium": "eth",
+            "color_key": guess_color(host if host != mac else "", mac),
+            "rx_bps": None,
+            "tx_bps": None,
+        })
+    return entries, "brctl-showmacs"
+
+_wifi_ids = {c["id"] for c in clients if c.get("id")}
+wired_entries, wired_src = load_wired_fdb_clients(_wifi_ids)
+clients.extend(wired_entries)
+
+# strip .lan on wired too
+for c in clients:
+    if c.get("hostname") and isinstance(c["hostname"], str):
+        c["hostname"] = c["hostname"].replace(".lan", "")
+
+# client-colors: separate clashing colors across wifi + wired + tailscale peers
+dedupe_client_colors(clients)
+
+# ---- system metrics (real) ----
+system = {"load": None, "mem_used_mib": None, "mem_total_mib": None,
+          "conntrack": None, "conntrack_max": None, "uplink_label": None}
+try:
+    with open("/proc/loadavg") as f:
+        parts = f.read().split()
+        system["load"] = [float(parts[0]), float(parts[1]), float(parts[2])]
+except Exception:
+    pass
+try:
+    mem = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            k, _, rest = line.partition(":")
+            mem[k] = int(rest.strip().split()[0])  # kB
+    total = mem.get("MemTotal")
+    avail = mem.get("MemAvailable")
+    if total:
+        system["mem_total_mib"] = round(total / 1024.0, 1)
+        if avail is not None:
+            system["mem_used_mib"] = round((total - avail) / 1024.0, 1)
+except Exception:
+    pass
+try:
+    with open("/proc/sys/net/netfilter/nf_conntrack_count") as f:
+        system["conntrack"] = int(f.read().strip())
+    with open("/proc/sys/net/netfilter/nf_conntrack_max") as f:
+        system["conntrack_max"] = int(f.read().strip())
+except Exception:
+    pass
+# uplink label from live path + node meta (no fake carrier brand invent beyond known cell)
+UL_FALLBACK = {"cell": "5G 蜂窝", "wan": "ETH2 · 有线 WAN", "usb": "手机有线热点", "tether": "手机无线热点"}
+# Prefer live uplink-status label (e.g. "5G SIM"); never invent carrier brand
+try:
+    src_key = {"cell":"cell","wan":"wan","usb":"usb","tether":"sta"}.get(path)
+    L = (links.get(src_key) or {}) if src_key else {}
+    lab = L.get("label")
+    op = L.get("operator") or L.get("isp") or L.get("carrier")
+    if lab and op:
+        system["uplink_label"] = "%s · %s" % (lab, op)
+    elif lab:
+        system["uplink_label"] = lab
+    elif op and path == "cell":
+        system["uplink_label"] = "5G · %s" % op
+    else:
+        system["uplink_label"] = UL_FALLBACK.get(path) or path
+except Exception:
+    system["uplink_label"] = UL_FALLBACK.get(path) or path
+
+# t973: features.openclash — yellow 经OC branch presence (read-only).
+# True only when OpenClash is installed (UCI config / init script present) AND it is enabled for use
+# (UCI openclash.config.enable=1) OR its core is running (running clash started from /etc/openclash).
+# Enabled but not running → true (idle OC branch, plaque "开 · 未运行"). Disabled and not running → false.
+# Package missing → false even if some other clash core (passwall / mihomo / nikki) is running.
+def _openclash_installed():
+    if os.path.exists("/etc/config/openclash") or os.path.exists("/etc/init.d/openclash"):
+        return True
+    return False
+
+def _openclash_core_running():
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open("/proc/%s/cmdline" % pid, "rb") as f:
+                    argv = f.read().split(b"\0")
+            except Exception:
+                continue
+            if not argv or not argv[0]:
+                continue
+            exe = os.path.basename(argv[0])
+            if b"clash" not in exe and b"mihomo" not in exe:
+                continue
+            joined = b" ".join(a for a in argv if a)
+            if argv[0].startswith(b"/etc/openclash/") or b"/etc/openclash" in joined:
+                return True
+    except Exception:
+        pass
+    return False
+
+def detect_openclash_feature(oc):
+    if not _openclash_installed():
+        return False
+    oc = oc if isinstance(oc, dict) else {}
+    if oc.get("enabled") is True:
+        return True
+    if oc.get("running") is True and _openclash_core_running():
+        return True
+    return False
+
+features["openclash"] = bool(detect_openclash_feature(services.get("openclash") if isinstance(services, dict) else None))
+
+gaps = [
+    "openclash-direct-split-ratio",
+]
+if services["adblock"].get("rule_count") is None:
+    gaps.append("adblock-rule-count")
+if services["openclash"].get("node_name") is None:
+    gaps.append("openclash-node")
+
+out = {
+    "ok": True,
+    "_live": True,
+    "_source": "h69k-overview-pipe-status",
+    "_meta": {
+        "label": "现网只读",
+        "version": "1V1.1.0",
+        "release": "1V1.1.0",
+        "author": "@Hawthorne359",
+        "poll_ms": int(poll.get("status_ms") or 500),
+        "rate_ms": int(poll.get("rate_ms") or 25),
+        "visibility": "pause_when_hidden",
+        "rate_source": "h69k-overview-pipe-rate",
+        "note": "read-only; no network reload / dial / OC / nft",
+        "compat": "h69k-uplink preferred; netifd fallback when absent; TS-only virtual; UCI luci.h69k_pipe poll",
+        "uplink_source": ("h69k-uplink" if not up.get("_inferred") else "netifd-fallback"),
+        "flow_note": flow_note,
+        "gaps": gaps,
+        "link_map": {"sta": "tether", "cell": "cell", "wan": "wan", "usb": "usb"},
+        "clients_source": "hostapd.phy1-ap0+brctl-showmacs+dhcp.leases+getHostHints+tailscale",
+        "wired_source": wired_src,
+        "wired_count": len(wired_entries),
+        "features": features,
+        "lan_ports_present": lan_ports_present,
+    },
+    "poll": dict(poll),
+    "ts": int(time.time()),
+    "path_uplink": path,
+    "has_default_route": has_default,
+    "uplinks_present": present,
+    "lan_ports_present": lan_ports_present,
+    "features": features,
+    "nodes": nodes,
+    "edges": edges,
+    "services": services,
+    "clients": clients,
+    "system": system,
+}
+
+json.dump(out, sys.stdout, ensure_ascii=False, separators=(",", ":"))
+print()
+PY
+else
+  # Minimal fallback without python3
+  echo '{"ok":false,"_live":false,"_source":"no-python3","error":"python3 required for status helper","path_uplink":null,"has_default_route":false,"uplinks_present":[],"lan_ports_present":[],"features":{"tailscale":false,"openclash":false},"nodes":[],"edges":[],"clients":[]}'
+fi

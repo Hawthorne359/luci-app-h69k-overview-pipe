@@ -1,0 +1,603 @@
+#!/usr/bin/python3
+"""h69k-overview-pipe-rate — ~50ms iface (+ slower station) sampler.
+CLI: start | stop | ping | run
+Read-only counters; no network reload / dial / OC / nft.
+"""
+from __future__ import print_function
+import fcntl, json, os, sys, time, subprocess
+
+LIVE = "/tmp/h69k-overview-pipe-rate.live.json"
+CACHE = "/tmp/h69k-overview-pipe-rate.cache"
+LOCK = "/tmp/h69k-overview-pipe-rate.lock"
+HB = "/tmp/h69k-overview-pipe-rate.heartbeat"
+PID = "/tmp/h69k-overview-pipe-rate.pid"
+UPLINK = "/var/run/h69k-uplink.status.json"
+
+def _uci_int(*keys, default=None, lo=None, hi=None):
+    for k in keys:
+        try:
+            import subprocess as _sp
+            r = _sp.run(["uci", "-q", "get", k], stdout=_sp.PIPE, stderr=_sp.DEVNULL, timeout=2)
+            if r.returncode != 0:
+                continue
+            raw = r.stdout.decode("utf-8", "replace").strip()
+            if raw == "":
+                continue
+            v = int(float(raw))
+            if lo is not None:
+                v = max(lo, v)
+            if hi is not None:
+                v = min(hi, v)
+            return v
+        except Exception:
+            continue
+    return default
+
+# t965 live default 25ms; UCI luci.h69k_pipe.rate_ms / h69k_flow.@poll[0].rate_ms may raise it for weak boxes.
+_INTERVAL_MS = _uci_int(
+    "luci.h69k_pipe.rate_ms", "h69k_flow.@poll[0].rate_ms",
+    default=int(os.environ.get("INTERVAL_MS", "25") or 25), lo=25, hi=5000,
+)
+INTERVAL = float(_INTERVAL_MS) / 1000.0
+STA_EVERY = int(os.environ.get("STA_EVERY", "4"))
+HB_TTL = float(os.environ.get("HB_TTL", "8"))
+
+LINK_MAP = {"cell": "cell", "wan": "wan", "usb": "usb", "sta": "tether"}
+IFACE_FALLBACK = {
+    "cell": ["wwan0_1", "wwan0"],
+    "wan": ["eth2", "wan"],
+    "usb": ["usb0", "eth3", "rndis0"],
+    "tether": ["wlan-tether", "phy1-sta0", "rax0"],
+}
+LAN = {
+    "eth0": ["eth0"],
+    "eth1": ["eth1"],
+    "wifi": ["phy1-ap0", "wlan0", "rax1"],
+    "tailscale": ["tailscale0"],
+    "br-lan": ["br-lan"],
+}
+
+
+def uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except Exception:
+        return time.time()
+
+
+def read_json(path):
+    try:
+        with open(path, "r") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def read_counter(dev, name):
+    try:
+        with open("/sys/class/net/%s/statistics/%s" % (dev, name)) as f:
+            return int(f.read().strip())
+    except Exception:
+        return None
+
+
+def pick_dev(cands):
+    if isinstance(cands, str):
+        cands = [cands]
+    for d in cands or []:
+        if d and d != "—" and os.path.isdir("/sys/class/net/%s" % d):
+            return d
+    return None
+
+
+def hb_ok():
+    try:
+        age = time.time() - os.path.getmtime(HB)
+        return age <= HB_TTL
+    except Exception:
+        return False
+
+
+def flock_cm(path):
+    class _L(object):
+        def __enter__(self):
+            self.fd = open(path, "a+")
+            fcntl.flock(self.fd.fileno(), fcntl.LOCK_EX)
+            return self.fd
+        def __exit__(self, *a):
+            try:
+                fcntl.flock(self.fd.fileno(), fcntl.LOCK_UN)
+            finally:
+                self.fd.close()
+    return _L()
+
+
+def atomic_write(path, obj):
+    tmp = path + ".new"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, separators=(",", ":"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _carrier_up(dev):
+    try:
+        with open("/sys/class/net/%s/operstate" % dev) as f:
+            return f.read().strip() == "up"
+    except Exception:
+        return False
+
+def _is_usb_bus(dev):
+    try:
+        return "usb" in os.path.realpath("/sys/class/net/%s/device" % dev).lower()
+    except Exception:
+        return False
+
+def _is_wireless(dev):
+    return (
+        os.path.isdir("/sys/class/net/%s/wireless" % dev)
+        or os.path.exists("/sys/class/net/%s/phy80211" % dev)
+    )
+
+def _default_route_dev():
+    try:
+        r = subprocess.run(
+            ["ip", "-4", "route", "show", "default"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2,
+        )
+        parts = (r.stdout or b"").decode("utf-8", "replace").replace("\n", " ").split()
+        if "dev" in parts:
+            i = parts.index("dev")
+            if i + 1 < len(parts):
+                return parts[i + 1]
+    except Exception:
+        pass
+    try:
+        with open("/proc/net/route") as f:
+            next(f)
+            for line in f:
+                fields = line.split()
+                if len(fields) >= 3 and fields[1] == "00000000":
+                    return fields[0]
+    except Exception:
+        pass
+    return None
+
+def infer_uplinks_from_netifd():
+    """Minimal uplink-status shape when /var/run/h69k-uplink.status.json is missing."""
+    SKIP = {"lo", "br-lan", "docker0", "tailscale0", "sit0", "gre0", "tunl0", "ip6tnl0", "teql0"}
+    dump = None
+    try:
+        raw = subprocess.check_output(
+            ["ubus", "call", "network.interface", "dump"],
+            stderr=subprocess.DEVNULL, timeout=3)
+        dump = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except Exception:
+        dump = None
+    ifaces = (dump or {}).get("interface") or []
+    wan_devs, cell_devs = set(), set()
+    proto_devs = {}
+    for iface in ifaces:
+        if not isinstance(iface, dict):
+            continue
+        name = iface.get("interface") or ""
+        proto = (iface.get("proto") or "").lower()
+        for k in ("l3_device", "device", "ifname"):
+            d = iface.get(k)
+            if not d or d in ("—",):
+                continue
+            proto_devs[d] = proto
+            if name == "wan" or name.startswith("wan"):
+                wan_devs.add(d)
+            if proto in ("qmi", "ncm", "mbim", "modemmanager"):
+                cell_devs.add(d)
+    try:
+        net_dirs = os.listdir("/sys/class/net")
+    except Exception:
+        net_dirs = []
+    present_devs = {"cell": [], "wan": [], "usb": [], "tether": []}
+
+    def _add(cls, dev):
+        if dev and dev not in present_devs[cls] and os.path.isdir("/sys/class/net/%s" % dev):
+            present_devs[cls].append(dev)
+
+    for dev in sorted(net_dirs):
+        if dev in SKIP or dev.startswith("br-") or dev.startswith("docker") or dev.startswith("veth"):
+            continue
+        if ("-sta" in dev) or (dev.startswith("phy") and "sta" in dev) or (dev.startswith("wlan") and "sta" in dev):
+            _add("tether", dev)
+            continue
+        if dev.startswith("wwan") or dev.startswith("rmnet") or dev in cell_devs:
+            _add("cell", dev)
+            continue
+        proto = proto_devs.get(dev) or ""
+        if proto in ("qmi", "ncm", "mbim", "modemmanager"):
+            _add("cell", dev)
+            continue
+        if _is_usb_bus(dev) and not _is_wireless(dev) and not (dev.startswith("wwan") or dev in cell_devs):
+            _add("usb", dev)
+            continue
+        if dev in wan_devs:
+            _add("wan", dev)
+            continue
+    def_dev = _default_route_dev()
+    if def_dev in SKIP:
+        def_dev = None
+    if def_dev and os.path.isdir("/sys/class/net/%s" % def_dev):
+        if not any(def_dev in lst for lst in present_devs.values()):
+            if def_dev.startswith("wwan") or def_dev.startswith("rmnet") or def_dev in cell_devs:
+                _add("cell", def_dev)
+            elif ("-sta" in def_dev) or (def_dev.startswith("wlan") and "sta" in def_dev):
+                _add("tether", def_dev)
+            elif _is_usb_bus(def_dev) and not _is_wireless(def_dev):
+                _add("usb", def_dev)
+            elif not _is_wireless(def_dev):
+                _add("wan", def_dev)
+    LABEL = {"cell": "蜂窝", "wan": "有线WAN", "usb": "USB手机共享", "tether": "手机热点STA"}
+    links = {}
+    for dst, src in (("cell", "cell"), ("wan", "wan"), ("usb", "usb"), ("tether", "sta")):
+        devs = present_devs[dst]
+        if not devs:
+            continue
+        pick = def_dev if def_dev in devs else pick_dev(devs)
+        if not pick:
+            continue
+        links[src] = {"up": True, "device": pick, "label": LABEL[dst]}
+    selected = None
+    if def_dev:
+        for dst, src in (("cell", "cell"), ("wan", "wan"), ("usb", "usb"), ("tether", "sta")):
+            if (links.get(src) or {}).get("device") == def_dev:
+                selected = src
+                break
+    return {"links": links, "selected": selected, "mode": selected, "selection_active": bool(def_dev and selected), "_inferred": True}
+
+def resolve_devs():
+    up = read_json(UPLINK)
+    if not isinstance(up, dict):
+        up = {}
+    links = up.get("links")
+    if not isinstance(links, dict) or not links:
+        up = infer_uplinks_from_netifd()
+        links = up.get("links") or {}
+    sel = up.get("selected") or up.get("mode")
+    path = LINK_MAP.get(sel) if sel in LINK_MAP else (sel if sel in ("cell", "wan", "usb", "tether") else None)
+    dev_for = {}
+    present = []
+    for src, dst in LINK_MAP.items():
+        L = links.get(src) or {}
+        is_up = bool(L.get("up"))
+        if is_up:
+            present.append(dst)
+        dev = L.get("device") if L.get("device") not in (None, "", "—") else None
+        if not dev:
+            # Only use IFACE_FALLBACK when daemon provided the link key (not inferred ghosts).
+            if src in links and not up.get("_inferred"):
+                dev = pick_dev(IFACE_FALLBACK.get(dst))
+        if (is_up or dst == path) and dev:
+            dev_for[dst] = dev
+    for key, cands in LAN.items():
+        d = pick_dev(cands)
+        if d:
+            dev_for[key] = d
+    return path, present, dev_for
+
+
+def sample_ifaces(devs):
+    out = {}
+    for d in sorted(set(devs)):
+        if not d:
+            continue
+        rx, tx = read_counter(d, "rx_bytes"), read_counter(d, "tx_bytes")
+        if rx is None or tx is None:
+            continue
+        out[d] = {"rx": rx, "tx": tx}
+    return out
+
+
+def sample_stations():
+    out = {}
+    try:
+        raw = subprocess.check_output(
+            ["ubus", "call", "hostapd.phy1-ap0", "get_clients"],
+            stderr=subprocess.DEVNULL, timeout=1.5)
+        hap = json.loads(raw.decode("utf-8", "replace") or "{}")
+        cl = hap.get("clients") if isinstance(hap, dict) else None
+        if isinstance(cl, dict):
+            for mac, info in cl.items():
+                if not isinstance(info, dict):
+                    continue
+                if not (info.get("assoc") or info.get("authorized")):
+                    continue
+                b = info.get("bytes") or {}
+                try:
+                    rx_b = int(b["rx"]) if b.get("rx") is not None else None
+                    tx_b = int(b["tx"]) if b.get("tx") is not None else None
+                except Exception:
+                    continue
+                if rx_b is None or tx_b is None:
+                    continue
+                out[mac.lower()] = {"rx": rx_b, "tx": tx_b}
+    except Exception:
+        pass
+    return out
+
+
+def delta_bps(now_map, prev_map, dt):
+    out = {}
+    if dt is None or not (0.015 <= dt <= 60.0):
+        for k in now_map:
+            out[k] = {"rx_bps": None, "tx_bps": None}
+        return out
+    for k, cur in now_map.items():
+        old = prev_map.get(k) if isinstance(prev_map.get(k), dict) else None
+        rx_bps = tx_bps = None
+        if old is not None:
+            try:
+                prx, ptx = int(old["rx"]), int(old["tx"])
+                rx, tx = int(cur["rx"]), int(cur["tx"])
+                if rx >= prx and tx >= ptx:
+                    rx_bps = int((rx - prx) / dt)
+                    tx_bps = int((tx - ptx) / dt)
+            except Exception:
+                pass
+        out[k] = {"rx_bps": rx_bps, "tx_bps": tx_bps}
+    return out
+
+
+def build_live(path, present, dev_for, iface_bps, sta_bps):
+    def pair(dev):
+        if not dev:
+            return None, None
+        r = iface_bps.get(dev) or {}
+        return r.get("rx_bps"), r.get("tx_bps")
+
+    edges = []
+    for uid in ("cell", "wan", "usb", "tether"):
+        rx = tx = None
+        if uid in present or uid == path:
+            rx, tx = pair(dev_for.get(uid))
+        edges.append({"id": "%s-internet" % uid, "rx_bps": rx, "tx_bps": tx})
+        edges.append({"id": "h69k-%s" % uid, "rx_bps": rx, "tx_bps": tx})
+    # Only emit LAN/TS edges when the iface actually exists (no ghost counters).
+    for eid, key in (("h69k-eth0", "eth0"), ("h69k-eth1", "eth1"), ("h69k-wifi", "wifi")):
+        if not dev_for.get(key):
+            continue
+        rx, tx = pair(dev_for.get(key))
+        edges.append({"id": eid, "rx_bps": rx, "tx_bps": tx})
+    if dev_for.get("tailscale"):
+        rx, tx = pair(dev_for.get("tailscale"))
+        edges.append({"id": "h69k-tailscale", "rx_bps": rx, "tx_bps": tx})
+
+    clients = []
+    for mac, r in sta_bps.items():
+        clients.append({
+            "id": mac,
+            "rx_bps": r.get("rx_bps"),
+            "tx_bps": r.get("tx_bps"),
+        })
+
+    return {
+        "ok": True,
+        "_source": "h69k-overview-pipe-rate",
+        "ts": time.time(),
+        "uptime_ts": uptime(),
+        "interval_ms": int(INTERVAL * 1000),
+        "path_uplink": path,
+        "uplinks_present": present,
+        "ifaces": {d: dict(v) for d, v in iface_bps.items()},
+        "stations": {m: dict(v) for m, v in sta_bps.items()},
+        "edges": edges,
+        "clients": clients,
+    }
+
+
+def run_loop():
+    touch_hb = True
+    try:
+        if not os.path.exists(HB):
+            open(HB, "a").close()
+    except Exception:
+        pass
+
+    prev_if, prev_sta = {}, {}
+    prev_if_ts = prev_sta_ts = None
+    tick = 0
+    # seed from existing cache if any
+    cur = read_json(CACHE) or {}
+    if isinstance(cur.get("ifaces"), dict):
+        prev_if = cur["ifaces"]
+        prev_if_ts = cur.get("ts")
+    if isinstance(cur.get("stations"), dict):
+        prev_sta = cur["stations"]
+        prev_sta_ts = cur.get("sta_ts") or cur.get("ts")
+
+    while True:
+        if not hb_ok():
+            break
+        t0 = uptime()
+        path, present, dev_for = resolve_devs()
+        now_if = sample_ifaces(list(dev_for.values()))
+        do_sta = (tick % STA_EVERY == 0)
+        now_sta = sample_stations() if do_sta else None
+        tick += 1
+
+        with flock_cm(LOCK):
+            cache = read_json(CACHE) or {}
+            # Prefer in-memory prev for high-freq; fall back to cache
+            if prev_if_ts is None and cache.get("ts") is not None:
+                prev_if = cache.get("ifaces") or {}
+                prev_if_ts = cache.get("ts")
+            if prev_sta_ts is None and (cache.get("sta_ts") is not None or cache.get("ts") is not None):
+                prev_sta = cache.get("stations") or {}
+                prev_sta_ts = cache.get("sta_ts") or cache.get("ts")
+
+            dt_if = (t0 - float(prev_if_ts)) if prev_if_ts is not None else None
+            iface_bps = delta_bps(now_if, prev_if, dt_if)
+
+            if now_sta is not None:
+                dt_sta = (t0 - float(prev_sta_ts)) if prev_sta_ts is not None else None
+                # stations may update slower — allow slightly wider min dt
+                if dt_sta is not None and dt_sta < 0.015:
+                    sta_bps = {k: {"rx_bps": None, "tx_bps": None} for k in now_sta}
+                else:
+                    sta_bps = delta_bps(now_sta, prev_sta, dt_sta)
+                prev_sta = now_sta
+                prev_sta_ts = t0
+            else:
+                # keep last station bps by reusing previous live if present
+                live_prev = read_json(LIVE) or {}
+                sta_bps = {}
+                for m, info in (live_prev.get("stations") or {}).items():
+                    if isinstance(info, dict):
+                        sta_bps[m] = {
+                            "rx_bps": info.get("rx_bps"),
+                            "tx_bps": info.get("tx_bps"),
+                        }
+
+            prev_if = now_if
+            prev_if_ts = t0
+
+            new_cache = {
+                "ts": t0,
+                "sta_ts": prev_sta_ts,
+                "ifaces": now_if,
+                "stations": prev_sta if prev_sta else (cache.get("stations") or {}),
+            }
+            try:
+                atomic_write(CACHE, new_cache)
+            except Exception:
+                pass
+
+            live = build_live(path, present, dev_for, iface_bps, sta_bps)
+            try:
+                atomic_write(LIVE, live)
+            except Exception:
+                pass
+
+        # sleep remainder of interval
+        elapsed = uptime() - t0
+        delay = INTERVAL - elapsed
+        if delay > 0.001:
+            time.sleep(delay)
+        else:
+            time.sleep(0.001)
+
+
+def cmd_start():
+    try:
+        open(HB, "a").close()
+        os.utime(HB, None)
+    except Exception:
+        pass
+    if os.path.isfile(PID):
+        try:
+            pid = int(open(PID).read().strip())
+            os.kill(pid, 0)
+            print(json.dumps({"ok": True, "already": True, "pid": pid}))
+            return
+        except Exception:
+            pass
+    # daemonize
+    if os.fork() > 0:
+        time.sleep(0.05)
+        print(json.dumps({"ok": True, "started": True}))
+        return
+    os.setsid()
+    if os.fork() > 0:
+        os._exit(0)
+    try:
+        with open(PID, "w") as f:
+            f.write(str(os.getpid()))
+    except Exception:
+        pass
+    # detach stdio
+    try:
+        sys.stdin.close()
+        sys.stdout.close()
+        sys.stderr.close()
+        fd = os.open("/dev/null", os.O_RDWR)
+        os.dup2(fd, 0); os.dup2(fd, 1); os.dup2(fd, 2)
+    except Exception:
+        pass
+    try:
+        run_loop()
+    finally:
+        try:
+            if os.path.isfile(PID):
+                cur = open(PID).read().strip()
+                if cur == str(os.getpid()):
+                    os.remove(PID)
+        except Exception:
+            pass
+
+
+def cmd_stop():
+    try:
+        if os.path.isfile(HB):
+            os.remove(HB)
+    except Exception:
+        pass
+    if os.path.isfile(PID):
+        try:
+            pid = int(open(PID).read().strip())
+            os.kill(pid, 15)
+        except Exception:
+            pass
+        try:
+            os.remove(PID)
+        except Exception:
+            pass
+    print(json.dumps({"ok": True, "stopped": True}))
+
+
+def cmd_ping():
+    try:
+        open(HB, "a").close()
+        os.utime(HB, None)
+    except Exception:
+        pass
+    alive = False
+    if os.path.isfile(PID):
+        try:
+            os.kill(int(open(PID).read().strip()), 0)
+            alive = True
+        except Exception:
+            alive = False
+    print(json.dumps({"ok": True, "alive": alive}))
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd in ("run", "_py_run"):
+        # foreground (also used by start-stop-daemon)
+        try:
+            open(HB, "a").close(); os.utime(HB, None)
+        except Exception:
+            pass
+        try:
+            with open(PID, "w") as f:
+                f.write(str(os.getpid()))
+        except Exception:
+            pass
+        try:
+            run_loop()
+        finally:
+            try:
+                if os.path.isfile(PID) and open(PID).read().strip() == str(os.getpid()):
+                    os.remove(PID)
+            except Exception:
+                pass
+    elif cmd == "start":
+        cmd_start()
+    elif cmd == "stop":
+        cmd_stop()
+    elif cmd == "ping":
+        cmd_ping()
+    else:
+        print(json.dumps({"ok": False, "error": "usage: start|stop|ping|run"}))
+
+
+if __name__ == "__main__":
+    main()

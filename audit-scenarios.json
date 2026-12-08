@@ -1,0 +1,62 @@
+{
+  "release": "1V1.1.0",
+  "package_version": "1.1.0",
+  "author": "@Hawthorne359",
+  "asset_rev": "20261208v36rel110",
+  "source_tree": "t973-oc-gate/stage (live-verified 2026-12-08); only version chrome + ASSET_REV changed in package",
+  "contract": {
+    "uplink_source": "prefer /var/run/h69k-uplink.status.json (links non-empty); else netifd fallback (ubus network.interface dump + default route + sysfs); reported in _meta.uplink_source = h69k-uplink | netifd-fallback",
+    "features.tailscale": "true only if tailscale0 exists AND tailscaled/status running; single Tailscale only, no WireGuard",
+    "features.openclash": "true only if OpenClash installed (/etc/config/openclash or /etc/init.d/openclash) AND (openclash.config.enable=1 OR running core started from /etc/openclash)",
+    "lan_ports_present": "eth0/eth1/wifi only when /sys/class/net iface exists",
+    "uplinks_present": "from h69k-uplink links.*.up, or inferred classes when falling back",
+    "poll": "UCI luci.h69k_pipe.{rate_ms,status_ms,rtt_probe_ms} (or h69k_flow.@poll[0].*); defaults 25/500; clamp rate 25-5000, status 250-30000, rtt 1000-600000",
+    "client_colors": "dedupe_client_colors() by id (MAC) order; later duplicates move to first free palette/spare key",
+    "frontend": "draw TS iff features.tailscale===true (live); draw yellow proc-openclash iff features.openclash===true (live); LAN cards/pipes iff lanPortPresent",
+    "readonly": "no network reload / dial / OC config / nft"
+  },
+  "scenarios": {
+    "H69K_full_TS_OC": {
+      "cards": ["cell", "eth0", "eth1", "h69k", "internet", "lan", "proc", "tailscale", "wifi-h69k-5g"],
+      "pipes_must": ["cell-internet", "proc-openclash", "proc-direct", "h69k-eth0", "h69k-eth1", "h69k-lan", "h69k-tailscale", "h69k-wifi", "tailscale-lan"],
+      "pipes_forbid": []
+    },
+    "no_TS": {
+      "cards": ["cell", "eth0", "eth1", "h69k", "internet", "lan", "proc", "wifi-h69k-5g"],
+      "pipes_must": ["cell-internet", "h69k-eth0", "h69k-eth1", "h69k-lan", "h69k-wifi"],
+      "pipes_forbid": ["h69k-tailscale", "tailscale-lan"]
+    },
+    "no_OpenClash": {
+      "note": "OpenClash not installed / disabled / only Passwall-mihomo-Nikki; yellow OC branch hidden, direct egress centred",
+      "pipes_must": ["proc-direct"],
+      "pipes_forbid": ["proc-openclash"],
+      "legend": "出网：直出接入当前上联…"
+    },
+    "no_h69k_uplink_daemon": {
+      "note": "status infers uplinks from netifd + default route; _meta.uplink_source=netifd-fallback; no ghost uplinks; path_uplink=null if no default route"
+    },
+    "no_eth1": {
+      "cards": ["cell", "eth0", "h69k", "internet", "lan", "proc", "tailscale", "wifi-h69k-5g"],
+      "pipes_must": ["cell-internet", "h69k-eth0", "h69k-lan", "h69k-tailscale", "h69k-wifi", "tailscale-lan"],
+      "pipes_forbid": ["h69k-eth1"]
+    },
+    "single_uplink_no_TS_no_OC": {
+      "cards": ["eth0", "h69k", "internet", "lan", "proc", "wan"],
+      "pipes_must": ["h69k-eth0", "h69k-lan", "proc-direct"],
+      "pipes_forbid": ["h69k-eth1", "h69k-tailscale", "h69k-wifi", "tailscale-lan", "proc-openclash"]
+    },
+    "weak_router_slow_poll": {
+      "uci": {"luci.h69k_pipe.rate_ms": "50", "luci.h69k_pipe.status_ms": "1000"},
+      "expect_poll": {"rate_ms": 50, "status_ms": 1000}
+    }
+  },
+  "checks_static": {
+    "status_has_netifd_fallback": true,
+    "status_has_poll_uci": true,
+    "status_has_features_openclash": true,
+    "status_has_dedupe_client_colors": true,
+    "preview_has_featureOpenclash": true,
+    "release_strings_1V1.1.0": true,
+    "stale_v12_payload_shipped": false
+  }
+}

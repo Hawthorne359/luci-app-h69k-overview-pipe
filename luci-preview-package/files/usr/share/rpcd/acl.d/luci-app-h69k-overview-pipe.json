@@ -1,0 +1,15 @@
+{
+	"luci-app-h69k-overview-pipe": {
+		"description": "H69K overview pipe topology preview (read-only live status + rate sampler; empty write)",
+		"read": {
+			"file": {
+				"/usr/libexec/h69k-overview-pipe-status": [ "exec" ],
+				"/usr/libexec/h69k-overview-pipe-rate": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		},
+		"write": {}
+	}
+}
