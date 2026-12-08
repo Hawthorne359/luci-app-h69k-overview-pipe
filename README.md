@@ -1,50 +1,54 @@
 # luci-app-h69k-overview-pipe · 数据管道 1V1.1.0
 
-作者：**@Hawthorne359**  
-许可证：**MIT**（见 `LICENSE`）  
-性质：**只读看板**。只读取接口计数、上联状态和 UCI 里的刷新间隔；不拨号，不改路由 / 防火墙 / nft，不改 OpenClash 等代理配置，安装和卸载都**不会** `network reload`。
+只读的 LuCI **管道拓扑**看板：一眼看清流量怎么走。以 HinLink H69K Max（ImmortalWrt）为原型，并适配通用 OpenWrt / ImmortalWrt。
 
-以 HinLink H69K Max（ImmortalWrt）为原型开发，按通用 OpenWrt / ImmortalWrt 做了适配：没有 H69K 专用上联守护、没有 Tailscale、没有 OpenClash 的机器也能正常显示。
+**如果好用，欢迎点右上角 Star 支持一下**——比打赏更有用。
 
-## 下载
-| 文件 | 说明 |
-|------|------|
-| `luci-app-h69k-overview-pipe_1.1.0_all.ipk` | OpenWrt / ImmortalWrt **opkg** 安装包（推荐） |
-| `luci-app-h69k-overview-pipe_1.1.0_all.apk` | 与上面的 `.ipk` **逐字节相同**的副本，只是改了后缀，方便习惯叫 “apk” 的下载页。**不是 Android APK**，也不是 apk-tools v3 签名格式的包，请同样用 `opkg install` 安装。 |
+作者 [@Hawthorne359](https://github.com/Hawthorne359) · 许可证 [MIT](LICENSE) · 性质：**只读**（不拨号、不改路由 / 防火墙 / nft、不改 OpenClash 等代理；安装卸载都不会 `network reload`）
 
-校验：见 `SHA256SUMS`（两个包）和 `PAYLOAD-MD5.txt`（包内各文件）。
+<p align="center">
+  <img src="docs/preview-overview.png" alt="管道拓扑示意（示例数据）" width="920" />
+</p>
+<p align="center">
+  <img src="docs/preview-path-lit.png" alt="点亮终端到出口路径（示例数据）" width="920" />
+</p>
 
-## 安装
-依赖：`luci-base`、`python3-light`（opkg 会自动装）。**不依赖** `h69k-uplink` 上联守护，它是可选项。
+<p align="center"><sub>以上为示例数据示意，非某台现网的真实主机名。</sub></p>
+
+---
+
+## 快速开始
+
+1. 在 [Releases · v1.1.0](https://github.com/Hawthorne359/luci-app-h69k-overview-pipe/releases/tag/v1.1.0) 下载：
+   - `luci-app-h69k-overview-pipe_1.1.0_all.ipk`（推荐，opkg）
+   - 或同内容的 `.apk` 后缀副本（**不是** Android 包，同样用 `opkg install`）
+2. 传到路由器后安装：
 
 ```sh
-# 把 ipk 传到路由器后：
 opkg install ./luci-app-h69k-overview-pipe_1.1.0_all.ipk
-
-# 或者不用 opkg，手工复制（在路由器上执行）：
-sh luci-preview-package/scripts/install-to-router.sh ./luci-preview-package/files
 ```
 
-装好后打开 LuCI：**状态 → 管道拓扑**。安装过程只清 LuCI 缓存并 reload `rpcd` / `uhttpd`，不会 `network reload`。
+3. 打开 LuCI：**状态 → 管道拓扑**
 
-## 卸载 / 回滚
+依赖：`luci-base`、`python3-light`（opkg 一般会自动装）。**不依赖** `h69k-uplink`。包架构为 `all`，ARM / x86 共用这一份即可。
+
+校验见仓库根目录 `SHA256SUMS`。
+
+---
+
+## 卸载
+
 ```sh
 opkg remove luci-app-h69k-overview-pipe
-# 或
-sh luci-preview-package/scripts/rollback-on-router.sh
 ```
-只删除本应用自己的文件，不影响状态概览首页、数据流向、DNS 等其他页面。
 
-## 刷新率（弱机可调慢）
-页面的两个刷新间隔由 UCI `luci.h69k_pipe` 控制，status 助手读出来放进 `poll.*`，前端按返回值轮询：
+也可使用 `luci-preview-package/scripts/` 下的手工安装 / 回滚脚本。只删除本应用文件，不影响其他 LuCI 页面。
 
-| 选项 | 含义 | 默认（= H69K 现网） | 允许范围 |
-|------|------|------|------|
-| `rate_ms` | 速率数字 / 管流动画的刷新间隔 | 25 ms | 25 – 5000 |
-| `status_ms` | 结构 / 状态快照的刷新间隔 | 500 ms | 250 – 30000 |
-| `rtt_probe_ms` | 预留字段，目前只读出并回传，前端暂未使用 | 不设置 | 1000 – 600000 |
+---
 
-配置弱一些的路由器建议只**调大**间隔（调慢），不要低于下限。例如把速率刷新放慢到 50 ms、状态刷新放慢到 1 s：
+## 弱机：调慢刷新率
+
+默认与 H69K 现网一致：速率约 **25 ms**，状态快照约 **500 ms**。机器偏弱时只建议**调大**间隔：
 
 ```sh
 uci set luci.h69k_pipe=h69k_pipe
@@ -53,66 +57,51 @@ uci set luci.h69k_pipe.status_ms='1000'
 uci commit luci
 ```
 
-然后重新打开「状态 → 管道拓扑」页面（必要时 `/etc/init.d/rpcd reload`）。**不需要** `network reload`。
+然后重新打开「管道拓扑」页面（必要时 `/etc/init.d/rpcd reload`）。**不需要** `network reload`。
 
-页面顶部的提示条和前端轮询会跟着 `poll.*` 更新。速率采样守护只在启动时读一次 `rate_ms`：如果改完马上重开页面它还在跑，就先把页面关掉约 10 秒（它会因心跳超时自动退出），再重新打开。
+| 选项 | 含义 | 默认 | 允许范围 |
+|------|------|------|----------|
+| `rate_ms` | 速率 / 管流动画间隔 | 25 | 25–5000 |
+| `status_ms` | 结构 / 状态快照间隔 | 500 | 250–30000 |
+| `rtt_probe_ms` | 预留，前端暂未使用 | 不设置 | 1000–600000 |
 
-查看当前值：
-```sh
-uci show luci.h69k_pipe
-/usr/libexec/h69k-overview-pipe-status status | grep -o '"poll":{[^}]*}'
-```
+查看：`uci show luci.h69k_pipe`  
+恢复默认：删掉对应选项后 `uci commit luci`。  
+说明：速率守护只在启动时读一次 `rate_ms`；若改完立刻重开页面它还在跑，先关页面约 10 秒再开。
 
-恢复默认（删掉这两个选项即可）：
-```sh
-uci -q delete luci.h69k_pipe.rate_ms
-uci -q delete luci.h69k_pipe.status_ms
-uci commit luci
-```
+---
 
-## 通用性（摘要）
-详见 `COMPAT.md`：
-- **上联来源**：优先读 `/var/run/h69k-uplink.status.json`；没有这个文件时，回退用 netifd（`ubus network.interface dump`）+ 默认路由 + sysfs 推断 cell / wan / usb / tether。
-- **Tailscale**：只有 `features.tailscale === true`（存在 `tailscale0` 且 tailscaled 在跑）才画 TS 支路；没有就不画。本版只支持单个 Tailscale，不支持 WireGuard 等其他隧道。
-- **OpenClash**：只有装了并启用 / 运行 OpenClash 时，才画黄色「经 OpenClash」支路；没装或没开（包括只装了 Passwall、mihomo、Nikki 等）就不画这条黄管，只保留直出。其他代理不会被画成 OpenClash。
+## 通用性摘要
 
-## 1V1.1.0 相对 1V1.0.2 的变化
-- 新增没有 h69k-uplink 守护时的 netifd 回退推断（有守护文件时仍走原路径，H69K 现网观感不变）。
-- 刷新间隔可通过 UCI `luci.h69k_pipe` 调节，默认仍是 25 / 500 ms。
-- 新增 `features.openclash`：没有 OpenClash 时，黄色 OC 支路整条不画。
-- 恢复客户端配色去重（`dedupe_client_colors`）：按 MAC 顺序分配，尽量不让不同客户端撞色。
-- 版本标识改为 1V1.1.0；`ASSET_REV` 由 `20261208v36ocgate973` 改为 `20261208v36rel110`（只用于浏览器缓存刷新）。
+详见 [COMPAT.md](COMPAT.md)。
 
-## 仓库结构
-```
-.
-├── README.md / COMPAT.md / LICENSE (MIT)
-├── SHA256SUMS / PAYLOAD-MD5.txt / audit-scenarios.json
-├── ipk-control/        # ipk 控制文件：control、postinst、prerm、debian-binary
-├── luci-app-h69k-overview-pipe_1.1.0_all.ipk   # opkg 包
-├── luci-app-h69k-overview-pipe_1.1.0_all.apk   # 同上，逐字节相同的改名副本（非 Android）
-└── luci-preview-package/
-    ├── files/          # 包内文件的源码树（按路由器路径摆放）
-    │   ├── usr/libexec/h69k-overview-pipe-status   # 只读状态助手（含 netifd 回退、UCI 刷新、features、配色去重）
-    │   ├── usr/libexec/h69k-overview-pipe-rate     # 只读速率采样守护
-    │   ├── usr/share/luci/menu.d/…json             # 菜单：状态 → 管道拓扑
-    │   ├── usr/share/rpcd/acl.d/…json              # ACL：只读
-    │   └── www/luci-static/resources/…
-    ├── scripts/install-to-router.sh
-    ├── scripts/rollback-on-router.sh
-    └── INSTALL-ROLLBACK.md
-```
+- **上联**：有 `/var/run/h69k-uplink.status.json` 就用它；没有则 netifd + 默认路由推断，不造幽灵口。
+- **Tailscale**：没有就不画支路；本版只认单个 Tailscale，不画 WireGuard 等。
+- **OpenClash**：没装或没开就不画黄色「经 OpenClash」支路（Passwall / mihomo 等不会被画成 OC），只保留直出。
 
-## 自己打 ipk
-ipk 是 `ar` 格式的 Debian 2.0 包，里面有 `debian-binary`、`control.tar.gz`、`data.tar.gz`：
-```sh
-mkdir -p stage
-cp -a luci-preview-package/files stage/data
-cp -a ipk-control stage/control            # control、postinst、prerm、debian-binary
-mv stage/control/debian-binary stage/debian-binary
-(cd stage/data && tar --format=gnu --numeric-owner --sort=name --owner=0 --group=0 -cpf - . | gzip -n -9 > ../data.tar.gz)
-(cd stage/control && tar --format=gnu --numeric-owner --sort=name --owner=0 --group=0 -cpf - . | gzip -n -9 > ../control.tar.gz)
-(cd stage && ar rc ../luci-app-h69k-overview-pipe_1.1.0_all.ipk debian-binary control.tar.gz data.tar.gz)
-cp luci-app-h69k-overview-pipe_1.1.0_all.ipk luci-app-h69k-overview-pipe_1.1.0_all.apk
-```
-说明：目录的修改时间会写进 tar 头，所以重新打出来的包内容相同，但 sha256 可能和发布包不同。以 `SHA256SUMS` 里发布包的值为准。
+---
+
+## 1V1.1.0 相对 1V1.0.2
+
+- 无 h69k-uplink 时的 netifd 回退
+- UCI 可调刷新率（`luci.h69k_pipe`）
+- `features.openclash`：无 OC 不画黄管
+- 客户端配色去重（避免相邻终端同色）
+
+---
+
+## English
+
+Read-only LuCI **pipe topology** dashboard for OpenWrt / ImmortalWrt (prototyped on HinLink H69K Max). It never dials, never rewrites routes/firewall/nft, and never changes OpenClash; install/remove does **not** `network reload`.
+
+**If this helps you, please star the repo** — it helps more than anything else.
+
+### Quick start
+
+1. Download the `.ipk` (or the same-bytes `.apk` rename — **not** Android) from [Releases · v1.1.0](https://github.com/Hawthorne359/luci-app-h69k-overview-pipe/releases/tag/v1.1.0).
+2. `opkg install ./luci-app-h69k-overview-pipe_1.1.0_all.ipk`
+3. LuCI → **Status → Pipe topology** (菜单文案以固件语言为准)
+
+`Architecture: all` — one package for ARM and x86. Optional refresh tuning via UCI `luci.h69k_pipe` (`rate_ms` / `status_ms`); see the Chinese section above for exact commands. Compatibility notes: [COMPAT.md](COMPAT.md).
+
+Screenshots above use **sample/fixture data**, not a live LAN dump.
