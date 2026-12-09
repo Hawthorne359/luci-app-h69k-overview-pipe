@@ -3,8 +3,8 @@
 # Run ON the router as root. Safe: does not network reload / dial / touch OC nft.
 #
 # Usage:
-#   sh one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_all.ipk
-#   sh one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_files.tgz
+#   sh one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.2_all.ipk
+#   sh one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.2_files.tgz
 #   sh one-click-install.sh --deps-only
 #
 # Detects opkg (classic OpenWrt) or apk (ImmortalWrt snapshots). Installs every
@@ -274,7 +274,7 @@ else
 fi
 
 echo
-echo "INSTALL_OK luci-app-h69k-overview-pipe 1V1.1.1"
+echo "INSTALL_OK luci-app-h69k-overview-pipe 1V1.1.2"
 echo "OPEN LuCI → 状态 → 管道拓扑"
 echo "NOTE read-only; no network reload. Optional features (not auto-installed):"
 echo "     OpenClash → yellow OC pipe; Tailscale → TS branch; hostapd → Wi-Fi clients."

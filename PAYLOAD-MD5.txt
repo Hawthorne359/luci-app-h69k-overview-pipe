@@ -1,8 +1,8 @@
-# 数据管道 1V1.1.0 payload md5 (files inside the ipk/apk)
+# 数据管道 1V1.1.2 payload md5 (files inside the ipk/apk)
 8189be6c9f066e33e934eb1fe67af93a  usr/libexec/h69k-overview-pipe-rate
 8a2ce01a84abf665afd990d5bdd976bc  usr/libexec/h69k-overview-pipe-status
 0328704c07f5c1acd759de87669987fc  usr/share/luci/menu.d/luci-app-h69k-overview-pipe.json
 f3e6a6ce5d941ce46a1d423e6bea557b  usr/share/rpcd/acl.d/luci-app-h69k-overview-pipe.json
 031763f6e98ad7c090b9ef3681ae4e0e  www/luci-static/resources/h69k-overview-pipe/v36/fixture.json
-d44e1bf8efc821df444f0b903384c751  www/luci-static/resources/h69k-overview-pipe/v36/preview.html
-e0a7a4669833c3e1e57653de4b3f4994  www/luci-static/resources/view/h69k/overview_pipe_v36.js
+fea5ad5a7d37213256fbe660bb598892  www/luci-static/resources/h69k-overview-pipe/v36/preview.html
+eece4b34b5efd2961d0f94f6be5774a7  www/luci-static/resources/view/h69k/overview_pipe_v36.js

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>数据管道 · 1V1.1.0</title>
+<title>数据管道 · 1V1.1.2</title>
 <style>
   :root {
     --luci-bar:#1a6b5a; --luci-bar2:#148f77; --stage:#060a11;
@@ -27,6 +27,18 @@
   .toolbar{position:absolute;top:10px;right:12px;z-index:6;display:flex;gap:6px}
   .toolbar button{font:600 11px/1 inherit;color:#c8d4e4;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);border-radius:6px;padding:7px 10px;cursor:pointer}
   .toolbar button.active{color:#0a0e14;background:#7dd3c0;border-color:#7dd3c0}
+  .toolbar .wifi-expand{display:inline-flex;align-items:center;gap:4px;margin-left:4px;padding:0 2px 0 8px;border-left:1px solid rgba(255,255,255,.12)}
+  .toolbar .wifi-expand .we-lab{font:600 10px/1 inherit;color:#8b97a8;letter-spacing:.02em;user-select:none;white-space:nowrap}
+  /* t1006/wifiStrip2: toolbar Wi-Fi client group made obvious */
+  .toolbar .wifi-expand{gap:5px;margin-left:8px;padding:3px 4px 3px 10px;border:1px solid rgba(56,189,248,.6);border-left:1px solid rgba(56,189,248,.6);border-radius:8px;background:rgba(56,189,248,.08)}
+  .toolbar .wifi-expand .we-lab{font-size:11px;color:#bae6fd}
+  /* t1006/wifiStrip2: overflow chip is a button → expand */
+  .node-card.wifi-ov-chip{pointer-events:none;cursor:default;border-style:solid;border-color:#38bdf8;opacity:.95}
+  .node-card.wifi-ov-chip .sub{color:#7dd3fc;white-space:normal;font-size:9px;line-height:1.25;text-align:center}
+  .node-card.wifi-ov-chip:hover{box-shadow:0 0 0 1px rgba(0,0,0,.35),0 0 0 2px rgba(56,189,248,.75),0 0 22px rgba(56,189,248,.45)}
+  /* t1007/wifiStrip3: toolbar Wi-Fi client group only shown when folding is possible */
+  .toolbar .wifi-expand[hidden]{display:none}
+  .toolbar .wifi-expand button{padding:6px 8px;min-width:0}
   /* t920: fixed design canvas; viewport scales uniformly — never reflow/shorten pipes */
   #stage-viewport{position:relative;width:100%;overflow:hidden;background:var(--stage)}
   #stage{position:relative;width:1680px;height:1120px;transform-origin:top left;will-change:transform}
@@ -83,10 +95,15 @@
       <div class="fake-card">上联<strong id="live-uplink">—</strong></div>
     </div>
     <div class="stage-wrap">
-      <div class="stage-title"><h2>数据管道</h2><span class="ex">1V1.1.0 · @Hawthorne359</span></div>
+      <div class="stage-title"><h2>数据管道</h2><span class="ex">1V1.1.2 · @Hawthorne359</span></div>
       <div class="toolbar">
         <button id="btnOverview" class="active" type="button">全貌</button>
         <button id="btnPath" type="button">点亮 · MacBook-Pro → 出口</button>
+        <span class="wifi-expand" title="Wi-Fi 客户端排布" hidden>
+          <span class="we-lab">Wi-Fi 客户端</span>
+          <button id="btnWifiExpand" type="button" class="active">展开</button>
+          <button id="btnWifiCollapse" type="button">收起</button>
+        </span>
       </div>
       <div id="stage-viewport"><div id="stage"><canvas id="pipes"></canvas><div id="labels"></div></div></div>
       <div class="legend" id="legend-egress" data-oc="出网双路：经 OC 与直出并排接入当前上联；有 Tailscale 时左进底出。只读，不影响转发。" data-nooc="出网：直出接入当前上联；有 Tailscale 时左进底出。只读，不影响转发。">
@@ -94,7 +111,7 @@
       </div>
     </div>
     <div class="foot">
-      <span>1V1.1.0 · @Hawthorne359 · 只读</span>
+      <span>1V1.1.2 · @Hawthorne359 · 只读</span>
       <span id="clock">离线夹具 · 非现网</span>
     </div>
   </div>
@@ -111,6 +128,32 @@ const COLORS = {
   "cli-c4":"#65a30d", "cli-c5":"#7c3aed", "cli-c6":"#fff200"
 };
 let FIXTURE=null, mode="overview";
+// Same idea as status dedupe_client_colors(): later Wi-Fi clients that repeat a colour
+// move to a spare hue. Non-Wi-Fi clients keep their colours, and their hues are reserved
+// so a Wi-Fi reassignment does not land on a wired/TS colour.
+function dedupeWifiClientColors(){
+  if(!FIXTURE || !Array.isArray(FIXTURE.clients)) return;
+  const palette = ["cli-mac","cli-iphone","cli-ipad","cli-tv","cli-homepod","cli-nas","cli-pc","cli-printer","cli-unknown","ts-office","ts-nas"];
+  const spare = ["cli-c3","cli-c4","cli-c1","cli-c5","cli-c2","cli-c6"];
+  const order = spare.concat(palette.filter(k => !spare.includes(k)));
+  const used = new Set();
+  for(const c of FIXTURE.clients){
+    if(c && c.parent !== "wifi-h69k-5g" && c.color_key) used.add(c.color_key);
+  }
+  const wifi = FIXTURE.clients.filter(c => c && c.parent === "wifi-h69k-5g")
+    .sort((a,b) => String(a.id||"").localeCompare(String(b.id||"")));
+  const seen = new Set();
+  for(const c of wifi){
+    const key = c.color_key;
+    if(key && !seen.has(key) && !used.has(key)){
+      seen.add(key); used.add(key); continue;
+    }
+    const free = order.find(k => !used.has(k) && !seen.has(k));
+    if(!free) continue;
+    c.color_key = free;
+    seen.add(free); used.add(free);
+  }
+}
 let PATH_CLIENT=null; // live: busiest wifi client id; null=no fake path
 const UPLINKS=["cell","wan","usb","tether"];
 // v35/t907: shot-only presence. null = all four (default v35 layout). Never written to fixture.json.
@@ -119,6 +162,41 @@ let UPLINKS_PRESENT = null;
 let FEATURES = {tailscale: true, openclash: true};
 // LIVE: lan_ports_present from status (eth0/eth1/wifi). null = show all (fixture / legacy).
 let LAN_PORTS_PRESENT = null;
+
+/* t1005: Wi-Fi client strip expand/collapse (localStorage) */
+const WIFI_EXPAND_KEY = "h69k-pipe-wifi-expand";
+function readWifiExpandPref(){
+  try{
+    const v = localStorage.getItem(WIFI_EXPAND_KEY);
+    if(v === "0") return false;
+    if(v === "1") return true;
+  }catch(e){}
+  return true; // default: 展开
+}
+let WIFI_EXPAND = readWifiExpandPref();
+function setWifiExpand(on){
+  WIFI_EXPAND = !!on;
+  try{ localStorage.setItem(WIFI_EXPAND_KEY, WIFI_EXPAND ? "1" : "0"); }catch(e){}
+  syncWifiExpandButtons();
+  if(typeof resize === "function"){ try{ ctxInfo=resize(); }catch(e){} }
+}
+function syncWifiExpandButtons(){
+  const be=document.getElementById("btnWifiExpand");
+  const bc=document.getElementById("btnWifiCollapse");
+  if(be) be.classList.toggle("active", WIFI_EXPAND);
+  if(bc) bc.classList.toggle("active", !WIFI_EXPAND);
+}
+/* t1007/wifiStrip3: show toolbar 展开/收起 only when Wi-Fi clients exceed one row
+   (expand uses 2+ rows, or collapse would show 「还有 N 台」). */
+function updateWifiExpandToolbarVisibility(pos){
+  const grp=document.querySelector(".toolbar .wifi-expand"); if(!grp) return;
+  const ov = pos && pos.__wifiOverflow;
+  const wifiOn = !(typeof lanPortPresent==="function" && !lanPortPresent("wifi"));
+  const rows = (ov && Array.isArray(ov.rows)) ? ov.rows.filter(r=>r && r.length).length : 0;
+  const foldable = !!(ov && ((ov.n||0) > 0 || rows > 1 || (pos && pos["wifi-overflow-chip"] && pos["wifi-overflow-chip"].n>0)));
+  grp.hidden = !(wifiOn && foldable);
+  syncWifiExpandButtons();
+}
 function presentUplinks(){
   if(!UPLINKS_PRESENT) return UPLINKS.slice();
   return UPLINKS.filter(id => UPLINKS_PRESENT.includes(id));
@@ -677,7 +755,7 @@ function layout(W,H){
     return pack.items.map(({c,x,w})=>({ c, x: left + x, w }));
   }
 
-  // ---- Wi-Fi: traffic-ranked keep + tight pack centered under AP ----
+  // ---- Wi-Fi: power-strip rows (t1005) — expand = multi-row daisy-chain; collapse = 1 row + piped overflow ----
   const wifiRanked = [...wifi].sort((a,b)=>{
     const sa=((a.rx_bps||0)+(a.tx_bps||0)), sb=((b.rx_bps||0)+(b.tx_bps||0));
     return sb - sa;
@@ -687,38 +765,175 @@ function layout(W,H){
   const wifiBandL = Math.max(leftBound, ethColRight);
   const wifiBandR = rightBound;
   const apX0 = nodes["wifi-h69k-5g"].x;
-  let wifiKept = [], wifiOverflow = [], wifiPlaced = [];
-  for(let k = wifiRanked.length; k >= 0; k--){
-    const keepSet = new Set(wifiRanked.slice(0,k).map(c=>c.id));
-    const wifiOrder = wifi.filter(c => keepSet.has(c.id)); // stable fixture/live order among kept
-    const overflowN = wifiRanked.length - k;
-    const hi = wifiBandR - (overflowN > 0 ? CHIP_W + 16 : 0);
-    const pack = packTight(wifiOrder, WIFI_GAP);
-    if(pack.need <= (hi - wifiBandL) + 0.5 || k === 0){
-      wifiKept = wifiOrder;
-      wifiOverflow = wifiRanked.slice(k);
-      wifiPlaced = placeCentered(pack, apX0, wifiBandL, hi);
-      break;
+  // Expanded rows need, between one row of cards and the next:
+  //   card bottom → 12px → rate pill (~18) → gap → extension bus → gap → next card top.
+  // Pitch 132 leaves that stack clear so each row keeps its own speed labels underneath.
+  const WIFI_CARD_HALF = 26;
+  const WIFI_PILL_GAP = 12;
+  const WIFI_PILL_H = 18;
+  const WIFI_BUS_GAP = 10;
+  const WIFI_BUS_HALF = 6;
+  const WIFI_ROW_PITCH = 132;
+  const WIFI_MAX_ROWS = 3;     // yClients=748 → ~748/880/1012; pills under row 3 still fit DESIGN_H=1120
+  const expandWifi = (typeof WIFI_EXPAND === "boolean") ? WIFI_EXPAND : true;
+
+  function packWifiRowCapacity(availW){
+    // how many of wifiRanked (stable order among kept) fit in availW with WIFI_GAP
+    let best = 0;
+    for(let k = wifiRanked.length; k >= 0; k--){
+      const keepSet = new Set(wifiRanked.slice(0,k).map(c=>c.id));
+      const order = wifi.filter(c => keepSet.has(c.id));
+      const pack = packTight(order, WIFI_GAP);
+      if(pack.need <= availW + 0.5 || k === 0){ best = k; break; }
     }
+    return best;
   }
-  wifiPlaced.forEach(({c,x,w})=>{
-    nodes[c.id] = { x, y: yClients, client:true, color_key:c.color_key, cardW:w, wifiClient:true };
+
+  let wifiKept = [], wifiOverflow = [], wifiPlaced = [], wifiRows = [];
+  let wifiJoin = null; // daisy-chain join geometry for row2+
+
+  if(!expandWifi){
+    // collapse: single row + overflow chip (chip reserves CHIP_W on the right)
+    for(let k = wifiRanked.length; k >= 0; k--){
+      const keepSet = new Set(wifiRanked.slice(0,k).map(c=>c.id));
+      const wifiOrder = wifi.filter(c => keepSet.has(c.id));
+      const overflowN = wifiRanked.length - k;
+      const hi = wifiBandR - (overflowN > 0 ? CHIP_W + 16 : 0);
+      const pack = packTight(wifiOrder, WIFI_GAP);
+      if(pack.need <= (hi - wifiBandL) + 0.5 || k === 0){
+        wifiKept = wifiOrder;
+        wifiOverflow = wifiRanked.slice(k);
+        const apY = nodes["wifi-h69k-5g"].y;
+        const wvBot0 = apY + (25 + 5.4 + 2) + 6 + 40;
+        const row0Drop = (yClients - 34) - wvBot0;
+        const wifiLift = row0Drop > 8 ? row0Drop / 2 : 0;
+        wifiPlaced = placeCentered(pack, apX0, wifiBandL, hi).map(({c,x,w})=>({c,x,w,row:0,y:yClients - wifiLift}));
+        break;
+      }
+    }
+    wifiRows = [wifiPlaced.slice()];
+  } else {
+    // expand: fill rows L→R; when full, daisy-chain next strip from last outlet into empty space below
+    const remaining = wifi.filter(c => true); // stable fixture/live order
+    // Prefer traffic-ranked membership but stable left→right order within each row = wifi filter order among selected
+    let pool = wifiRanked.slice(); // traffic order for who gets a seat first when we must truncate at WIFI_MAX_ROWS
+    // Actually show essentially all: place in stable wifi[] order, row-capacity limited only by geometry×rows
+    pool = wifi.slice();
+    let row = 0;
+    let cursorPool = pool.slice();
+    while(cursorPool.length && row < WIFI_MAX_ROWS){
+      const availW = wifiBandR - wifiBandL;
+      // how many from front of cursorPool fit
+      let take = 0;
+      for(let k = cursorPool.length; k >= 0; k--){
+        const pack = packTight(cursorPool.slice(0,k), WIFI_GAP);
+        if(pack.need <= availW + 0.5 || k === 0){ take = k; break; }
+      }
+      if(take === 0 && cursorPool.length){
+        // single card wider than band — force one
+        take = 1;
+      }
+      const slice = cursorPool.slice(0, take);
+      cursorPool = cursorPool.slice(take);
+      const pack = packTight(slice, WIFI_GAP);
+      // row0: center under AP when not full; when full / later rows: left-align to wifiBandL (extension strip)
+      let placed;
+      if(row === 0 && cursorPool.length === 0 && pack.need < (wifiBandR - wifiBandL) * 0.92){
+        placed = placeCentered(pack, apX0, wifiBandL, wifiBandR);
+      } else {
+        // left-align like a physical strip starting under the band
+        const left = wifiBandL;
+        placed = pack.items.map(({c,x,w})=>({ c, x: left + x, w }));
+      }
+      // Raise every Wi-Fi client row together by half the original row-0 drop
+      // (valve bottom → card top). The valve, its stem, and the gaps between
+      // rows stay as they were, so the three rows' drops even out.
+      const apY = nodes["wifi-h69k-5g"].y;
+      const wvBot0 = apY + (25 + 5.4 + 2) + 6 + 40;
+      const row0Drop = (yClients - 34) - wvBot0;
+      const wifiLift = row0Drop > 8 ? row0Drop / 2 : 0;
+      const y = yClients + row * WIFI_ROW_PITCH - wifiLift;
+      const rowPlaced = placed.map(({c,x,w})=>({c,x,w,row,y}));
+      wifiRows.push(rowPlaced);
+      wifiPlaced = wifiPlaced.concat(rowPlaced);
+      wifiKept = wifiKept.concat(slice);
+      if(row >= 1 && rowPlaced.length){
+        const prev = wifiRows[row-1];
+        const lastPrev = prev[prev.length-1];
+        wifiJoin = wifiJoin || [];
+        // Bus sits under the previous row's speed pills, above this row's cards.
+        const prevBottom = lastPrev.y + WIFI_CARD_HALF;
+        const pillBottom = prevBottom + WIFI_PILL_GAP + WIFI_PILL_H;
+        const busY = pillBottom + WIFI_BUS_GAP + WIFI_BUS_HALF;
+        // Same overhang as the top valve (36px past first/last port centre) so the
+        // leftmost card is never sitting on the open left tip of the extension bus.
+        // Left tip must clear the leftmost card's left edge, plus a short rounded nose.
+        // 36px past the card centre is still above the card body when the card is ~128px wide.
+        const leftCardHalf = (rowPlaced[0].w || 128) / 2;
+        const rightCardHalf = (rowPlaced[rowPlaced.length-1].w || 128) / 2;
+        const WIFI_BUS_OVERHANG_L = leftCardHalf + 46;
+        const WIFI_BUS_OVERHANG_R = 36;
+        wifiJoin.push({
+          fromId: lastPrev.c.id, // kept for compatibility; feeder no longer leaves this card
+          fromX: lastPrev.x,
+          fromY: lastPrev.y,
+          prevRowY: lastPrev.y,
+          busY,
+          rowY: y,
+          firstX: rowPlaced[0].x,
+          lastX: rowPlaced[rowPlaced.length-1].x,
+          busLeft: Math.max(leftBound + 8, rowPlaced[0].x - WIFI_BUS_OVERHANG_L),
+          busRight: rowPlaced[rowPlaced.length-1].x + WIFI_BUS_OVERHANG_R,
+          ports: rowPlaced.map(p=>({id:p.c.id, x:p.x, y:p.y}))
+        });
+      }
+      row++;
+    }
+    wifiOverflow = cursorPool; // only if exceeded WIFI_MAX_ROWS
+  }
+
+  wifiPlaced.forEach(({c,x,w,row,y})=>{
+    nodes[c.id] = {
+      x, y: (y!=null?y:yClients), client:true, color_key:c.color_key, cardW:w,
+      wifiClient:true, wifiRow: row||0
+    };
   });
   nodes.__wifiOverflow = {
     n: wifiOverflow.length,
     ids: wifiOverflow.map(c=>c.id),
     maxFit: wifiKept.length,
     kept: wifiKept.map(c=>c.id),
-    cardGap: WIFI_GAP
+    cardGap: WIFI_GAP,
+    expand: expandWifi,
+    rows: wifiRows.map(r => r.map(p=>({id:p.c.id, x:p.x, y:p.y, w:p.w, row:p.row}))),
+    join: wifiJoin
   };
+  nodes.__wifiJoin = wifiJoin;
   if(wifiOverflow.length){
+    // chip sits on row0, just right of last visible card (or band right) — pipe will dock it
+    const row0 = wifiPlaced.filter(p=>(p.row||0)===0);
+    let chipX = rightBound - CHIP_W/2;
+    if(row0.length){
+      const last = row0[row0.length-1];
+      chipX = Math.min(rightBound - CHIP_W/2, last.x + last.w/2 + 10 + CHIP_W/2);
+      chipX = Math.max(chipX, last.x + 36);
+      // t1006/wifiStrip2: rate pills are 126 wide — keep the chip's 汇总 pill clear of the last client's pill
+      const sepNeed = 136;
+      const want = last.x + sepNeed;
+      if(chipX < want) chipX = Math.min(want, W - 10 - CHIP_W/2);
+    }
+    const chipY = (row0.length && row0[0].y != null) ? row0[0].y : yClients;
     nodes["wifi-overflow-chip"] = {
-      x: rightBound - CHIP_W/2, y: yClients, virtual:true, overflow:true, n: wifiOverflow.length
+      x: chipX, y: chipY, virtual:true, overflow:true, n: wifiOverflow.length,
+      wifiOverflowChip:true,
+      ovRx: wifiOverflow.reduce((s,c)=>s+(c.rx_bps||0),0),
+      ovTx: wifiOverflow.reduce((s,c)=>s+(c.tx_bps||0),0)
     };
   }
-  // AP stays above the wifi pack centre (valve ports still align to each card centre)
-  if(wifiPlaced.length){
-    nodes["wifi-h69k-5g"].x = (Math.min(...wifiPlaced.map(p=>p.x)) + Math.max(...wifiPlaced.map(p=>p.x))) / 2;
+  // AP stays above the row0 pack centre (valve ports still align to each card centre on row0)
+  const row0xs = wifiPlaced.filter(p=>(p.row||0)===0).map(p=>p.x);
+  if(row0xs.length){
+    nodes["wifi-h69k-5g"].x = (Math.min(...row0xs) + Math.max(...row0xs)) / 2;
   }
 
   // ---- Wired: vertical stack under each ETH card (same X, short drop). Never enter wifi row. ----
@@ -1175,7 +1390,7 @@ function ensureMB(w,h){
  * streams: [{color, weight, dir:+1|-1, lit?}]
  */
 function drawLiquidTube(ctx, pts, opts){
-  const { streams=[], wallColor="rgba(170,190,220,0.55)", busy=0, thin=false, idle=false, alpha=1, t=0, pathAccent=null, exampleExitMix=false, singleCavity=false, jacketStyle=null, emptyBranch=false, lockWidth=null } = opts;
+  const { streams=[], wallColor="rgba(170,190,220,0.55)", busy=0, thin=false, idle=false, alpha=1, t=0, pathAccent=null, exampleExitMix=false, singleCavity=false, jacketStyle=null, emptyBranch=false, lockWidth=null, keepWall=false } = opts;
 
   const active=(streams||[]).filter(s=>s && s.weight!=null && s.weight>0 && s.color);
   let along = active.filter(s=>(s.dir||1)>0);
@@ -1228,7 +1443,7 @@ function drawLiquidTube(ctx, pts, opts){
   wallPath(1);
   ctx.fillStyle = emptyBranch ? "rgba(70,55,20,0.14)" : (idle||!active.length ? "rgba(36,44,58,0.45)" : (jacketStyle==="amber-glass" ? "rgba(70,55,20,0.16)" : "rgba(55,70,95,0.14)"));
   ctx.fill();
-  ctx.strokeStyle = emptyBranch ? wallColor : (idle||!active.length ? "rgba(120,130,150,0.4)" : wallColor);
+  ctx.strokeStyle = emptyBranch ? wallColor : ((idle||!active.length) && !keepWall ? "rgba(120,130,150,0.4)" : wallColor);
   ctx.lineWidth = emptyBranch ? 1.75 : (idle||!active.length ? 1.1 : (jacketStyle==="dashed" ? 1.7 : 1.45));
   if((jacketStyle==="dashed") || emptyBranch){ ctx.setLineDash([5,3.5]); }
   ctx.stroke();
@@ -2245,25 +2460,39 @@ function buildPipes(pos){
   pos.lanBuses.wifiLeave = wifiLeaveX;
   pos.wifiDock = {top:{x:wifiTopX, y:wifiTopY}, left:{x:wifi.x - wifiSide, y:wifi.y}, bottomOut: wifiTopIn, jogY:wifiJogY};
 
-  // v29/t890: Wi-Fi multi-port valve — short AP↓ into valve top; per-station drops (no shared mix bus)
+  // v29/t890 + t1005: Wi-Fi multi-port valve; row0 drops from valve; row2+ daisy-chain from last outlet; overflow chip piped
   const wifiAll=[...FIXTURE.clients.filter(c=>c.parent==="wifi-h69k-5g")];
   const wifiOv = pos.__wifiOverflow || {n:0, kept: wifiAll.map(c=>c.id)};
   const wifiClients = wifiAll
     .filter(c=>!wifiOv.kept || wifiOv.kept.includes(c.id))
     .filter(c=>pos[c.id])
-    .sort((a,b)=>(pos[a.id].x||0)-(pos[b.id].x||0));
+    .sort((a,b)=>{
+      const ra=(pos[a.id].wifiRow||0)-(pos[b.id].wifiRow||0);
+      if(ra) return ra;
+      return (pos[a.id].x||0)-(pos[b.id].x||0);
+    });
+  const wifiRow0 = wifiClients.filter(c=>(pos[c.id].wifiRow||0)===0);
   const ap=pos["wifi-h69k-5g"];
   const wifiBotOut = 25 + 5.4 + 2;
-  const wvTop = ap.y + wifiBotOut + 6;
+  let wvTop = ap.y + wifiBotOut + 6;
   const wvH = 40;
-  const wvBot = wvTop + wvH;
-  const xs = wifiClients.map(c=>pos[c.id].x);
-  const wvL = (xs.length?Math.min(...xs):ap.x) - 36;
-  const wvR = (xs.length?Math.max(...xs):ap.x) + 36;
+  let wvBot = wvTop + wvH;
+  // Valve spans row0 ports (+ overflow chip if present) — extension rows hang off last outlet
+  const xs0 = wifiRow0.map(c=>pos[c.id].x);
+  const chip = pos["wifi-overflow-chip"];
+  if(chip && chip.n>0) xs0.push(chip.x);
+  const wvL = (xs0.length?Math.min(...xs0):ap.x) - 36;
+  const wvR = (xs0.length?Math.max(...xs0):ap.x) + 36;
+  const valvePorts = wifiRow0.map(c=>({id:c.id, x:pos[c.id].x, busy:sumBps(c.rx_bps,c.tx_bps), color:COLORS[c.color_key]}));
+  if(chip && chip.n>0){
+    const ovClients = wifiAll.filter(c=>(wifiOv.ids||[]).includes(c.id));
+    const ovBusy = ovClients.reduce((s,c)=>s+(sumBps(c.rx_bps,c.tx_bps)||0),0) || null;
+    valvePorts.push({id:"wifi-overflow-chip", x:chip.x, busy:ovBusy!=null ? ovBusy : 0.0001, color:COLORS["wifi-h69k-5g"], overflow:true});
+  }
   pos.wifiValve = {
     x:(wvL+wvR)/2, y:(wvTop+wvBot)/2,
-    left:wvL, right:wvR, top:wvTop, bottom:wvBot, w:wvR-wvL, h:wvH,
-    ports: wifiClients.map(c=>({id:c.id, x:pos[c.id].x, busy:sumBps(c.rx_bps,c.tx_bps), color:COLORS[c.color_key]}))
+    left:wvL, right:wvR, top:wvTop, bottom:wvBot, w:wvR-wvL, h:wvBot-wvTop,
+    ports: valvePorts
   };
   const wifiStemBusy = wifiClients.reduce((s,c)=>s+(sumBps(c.rx_bps,c.tx_bps)||0),0) || sumBps(eW.rx_bps,eW.tx_bps);
   pipes.push({
@@ -2276,7 +2505,8 @@ function buildPipes(pos){
     busy:wifiStemBusy, thin:false, idle:!wifiStemBusy,
     label:{kind:"none"}, wifiValveStem:true
   });
-  const wifiByWeight = [...wifiClients].sort((a,b)=>(sumBps(a.rx_bps,a.tx_bps)||0)-(sumBps(b.rx_bps,b.tx_bps)||0));
+  // row0: vertical drops from valve (existing language)
+  const wifiByWeight = [...wifiRow0].sort((a,b)=>(sumBps(a.rx_bps,a.tx_bps)||0)-(sumBps(b.rx_bps,b.tx_bps)||0));
   wifiByWeight.forEach(c=>{
     const busy=effectiveBusy(c.rx_bps,c.tx_bps);
     pipes.push({ id:`cli-${c.id}`, pts:[
@@ -2288,6 +2518,115 @@ function buildPipes(pos){
       label:{kind:"branch",rx:c.rx_bps,tx:c.tx_bps,place:"xy",x:pos[c.id].x,y:pos[c.id].y+46,role:"wifi-rate",clientId:c.id},
       wifiDrop:true, wifiWeight:busy||0 });
   });
+  // collapse: overflow chip MUST be piped into the valve (not floating)
+  if(chip && chip.n>0){
+    const ovClients = wifiAll.filter(c=>(wifiOv.ids||[]).includes(c.id));
+    const ovRx = ovClients.reduce((s,c)=>s+(c.rx_bps||0),0);
+    const ovTx = ovClients.reduce((s,c)=>s+(c.tx_bps||0),0);
+    const ovBusy = effectiveBusy(ovRx||null, ovTx||null);
+    // if row0 empty, drop straight; else optional short jog from last card is unnecessary — valve already spans chip.x
+    pipes.push({
+      id:"wifi-overflow-drop",
+      pts:[
+        {x:chip.x, y:wvBot},
+        {x:chip.x, y:chip.y-28}
+      ],
+      streams: ovBusy!=null ? biStreams(COLORS["wifi-h69k-5g"], ovRx, ovTx, "branch", null, "wifi-overflow") : [],
+      busy: ovBusy, thin:true, idle:ovBusy==null,
+      emptyTint: ovBusy==null ? "#38bdf8" : null,
+      visibleHollow: ovBusy==null,
+      label:{kind:"branch",rx:ovRx,tx:ovTx,place:"xy",x:chip.x,y:chip.y+46,role:"wifi-rate"},
+      wifiDrop:true, wifiOverflowPipe:true
+    });
+    chip.ovRx = ovRx; chip.ovTx = ovTx;
+  }
+  // expand: extension strips leave the RIGHT end of the Wi-Fi valve (the long strip),
+  // go out to the right margin, down, then left into that row's bus.
+  // Never dock into a client card (HomePod is not a router).
+  const joins = pos.__wifiJoin || wifiOv.join || [];
+  const wifiValveSide = pos.wifiValve;
+  (joins||[]).forEach((J, ji)=>{
+    if(!J || !J.ports || !J.ports.length) return;
+    if(!wifiValveSide) return;
+    const busY = J.busY != null ? J.busY : ((J.prevRowY != null ? J.prevRowY : 748) + 72);
+    const joinBusy = J.ports.reduce((s,p)=>{
+      const c = FIXTURE.clients.find(cc=>cc.id===p.id);
+      return s + (c ? (sumBps(c.rx_bps,c.tx_bps)||0) : 0);
+    }, 0) || null;
+    const sideY = (wifiValveSide.top + wifiValveSide.bottom) / 2;
+    let contentRight = wifiValveSide.right;
+    for(const c of wifiClients){
+      const n = pos[c.id];
+      if(!n) continue;
+      const half = (n.cardW ? n.cardW/2 : 70);
+      contentRight = Math.max(contentRight, n.x + half);
+    }
+    const outerX = Math.min(DESIGN_W - 16, contentRight + 36);
+    const WIFI_BUS_OVERHANG = 36;
+    const busLeft = (J.busLeft != null) ? J.busLeft : (Math.min(J.firstX, J.lastX) - WIFI_BUS_OVERHANG);
+    const busRight = (J.busRight != null) ? J.busRight : (Math.max(J.firstX, J.lastX) + WIFI_BUS_OVERHANG);
+    // Lower strip carries each of its own clients' colours, weighted by that client's rate.
+    // Jacket OD follows joinBusy (same tubeWidthFor as every other trunk) — more traffic → thicker bus + thicker drops.
+    const joinStreams = [];
+    J.ports.forEach(pt => {
+      const c = FIXTURE.clients.find(cc => cc.id === pt.id);
+      if(!c) return;
+      const col = COLORS[c.color_key] || COLORS["wifi-h69k-5g"];
+      const txG = gatedBps(c.tx_bps), rxG = gatedBps(c.rx_bps);
+      if(txG != null) joinStreams.push({key:c.id+"-dn-join", color:col, weight:txG, dir:+1});
+      if(rxG != null) joinStreams.push({key:c.id+"-up-join", color:col, weight:rxG, dir:-1});
+    });
+    // Jacket half-width from the same rate curve the rest of the graph uses, so flanges sit on the outer wall.
+    const busHalf = Math.max(5.5, tubeWidthFor(joinBusy, false) / 2);
+    const flangeY = busY + busHalf; // outer bottom edge — same language as valve bottom flanges
+    // right cap of valve → right → down the outside → left into the lower-row bus (dock at right overhang)
+    pipes.push({
+      id:`wifi-strip-join-${ji}`,
+      pts:[
+        {x:wifiValveSide.right, y:sideY},
+        {x:outerX, y:sideY},
+        {x:outerX, y:busY},
+        {x:busRight, y:busY}
+      ],
+      streams: joinStreams,
+      busy: joinBusy, thin:false, idle:!joinBusy,
+      emptyTint: !joinBusy ? "rgba(56,189,248,0.55)" : null,
+      label:{kind:"none"}, wifiStripJoin:true
+    });
+    // Extension bus: left tip is a rounded sealed end (no cork), right tip meets the feeder.
+    // Always draw the bus (even a single port) so the overhang + sealed tip stay visible.
+    pipes.push({
+      id:`wifi-strip-bus-${ji}`,
+      pts:[
+        {x:busRight, y:busY},
+        {x:busLeft, y:busY}
+      ],
+      streams: joinStreams,
+      busy: joinBusy, thin:false, idle:!joinBusy,
+      emptyTint: !joinBusy ? "rgba(56,189,248,0.45)" : null,
+      sealedEnd:true, // left tip → drawSealedCap (rounded blank end, not a cork)
+      label:{kind:"none"}, wifiStripBus:true
+    });
+    J.ports.forEach(p=>{
+      const c = FIXTURE.clients.find(cc=>cc.id===p.id);
+      if(!c || !pos[c.id]) return;
+      const busy=effectiveBusy(c.rx_bps,c.tx_bps);
+      pipes.push({ id:`cli-${c.id}`, pts:[
+          {x:pos[c.id].x, y:flangeY},
+          {x:pos[c.id].x, y:pos[c.id].y-26}
+        ],
+        streams:biStreams(COLORS[c.color_key], c.rx_bps, c.tx_bps, "branch", litId===c.id?c.id:null, c.id),
+        busy, thin:true, idle:busy==null,
+        label:{kind:"branch",rx:c.rx_bps,tx:c.tx_bps,place:"xy",x:pos[c.id].x,y:pos[c.id].y+46,role:"wifi-rate",clientId:c.id},
+        wifiDrop:true, wifiWeight:busy||0, wifiRow: pos[c.id].wifiRow||1 });
+    });
+    // Stash for flanges so they use the live jacket half-width, not a hardcoded 6.
+    J.busHalf = busHalf;
+    J.flangeY = flangeY;
+    J.busLeft = busLeft;
+    J.busRight = busRight;
+  });
+
   // t931/t953: Wired clients — short VERTICAL drop under ETH card (same X).
   // Fill/empty inherits parent port edge (same RATE_EMPTY gate); no per-host wired bps.
   FIXTURE.clients.filter(c=>c.parent==="eth0"||c.parent==="eth1").forEach(c=>{
@@ -2406,6 +2745,44 @@ function drawWifiManifold(ctx, pos, t){
   (V.ports||[]).forEach(p=>{
     const col = (p.busy!=null && p.busy>0) ? rgba(p.color, 0.9) : "rgba(120,130,150,0.55)";
     drawFlange(ctx, p.x, V.bottom + 1, (p.busy!=null && p.busy>0)?5.2:4.6, col, false);
+  });
+  // side outlet: extension strip leaves the right cap of the valve, same flange language as bottom ports
+  const joinsSide = (pos && (pos.__wifiJoin || (pos.__wifiOverflow && pos.__wifiOverflow.join))) || [];
+  if(joinsSide && joinsSide.length){
+    const sideBusy = joinsSide.some(J => J && J.ports && J.ports.some(pt => {
+      const c = FIXTURE.clients.find(cc => cc.id === pt.id);
+      return c && ((c.rx_bps||0)+(c.tx_bps||0)) > 0;
+    }));
+    // Side outlet sits just outside the rounded right cap so the ring is fully visible
+    // and the extension pipe plugs into it, matching the bottom-port flanges.
+    drawFlange(ctx, V.right + 5, (V.top + V.bottom) / 2, sideBusy ? 6.4 : 5.6, sideBusy ? "rgba(56,189,248,0.95)" : "rgba(120,130,150,0.55)", false);
+  }
+  ctx.restore();
+}
+
+function drawWifiExtensionPorts(ctx, pos){
+  // Lower-row drops meet the extension bus with the same circular flange as the valve's bottom ports,
+  // and dock into the card top with a matching port. Side outlet flange is drawn with the valve.
+  if(!pos) return;
+  const joins = pos.__wifiJoin || (pos.__wifiOverflow && pos.__wifiOverflow.join) || [];
+  if(!joins || !joins.length) return;
+  ctx.save();
+  joins.forEach(J => {
+    if(!J || !J.ports) return;
+    const busY = J.busY;
+    J.ports.forEach(pt => {
+      const c = FIXTURE.clients.find(cc => cc.id === pt.id);
+      const n = pos[pt.id];
+      if(!c || !n || busY == null) return;
+      const busy = ((c.rx_bps||0) + (c.tx_bps||0)) > 0;
+      const col = rgba(COLORS[c.color_key] || "#38bdf8", busy ? 0.92 : 0.55);
+      // Seat the tee on the OUTER bottom wall of the bus — never inside the jacket cavity.
+      const flangeY = (J.flangeY != null) ? J.flangeY : (busY + Math.max(5.5, (J.busHalf||6)));
+      drawFlange(ctx, n.x, flangeY, busy ? 5.2 : 4.6, col, false);
+      const cardTop = n.y - 26;
+      // Keep the card-top socket mostly above the card so the DOM card does not cover it.
+      drawFlange(ctx, n.x, cardTop - 3, busy ? 5.2 : 4.6, col, false);
+    });
   });
   ctx.restore();
 }
@@ -2577,21 +2954,60 @@ function drawProcessChamber(ctx, pos, lit, t){
   drawFlange(ctx, mx, my - mh/2 - 1, 6.1, "rgba(46,230,166,0.95)", false);
   ctx.restore();
 }
+function jacketHalfForPipe(p){
+  // Match drawLiquidTube's jacket OD so the rounded nose continues the pipe wall.
+  const thin = !!p.thin;
+  const active = (p.streams||[]).filter(s=>s && s.weight!=null && s.weight>0 && s.color);
+  let along = active.filter(s=>(s.dir||1)>0);
+  let against = active.filter(s=>(s.dir||1)<0);
+  let width = tubeWidthFor(p.busy, thin);
+  if(p.idle || !active.length) width = Math.min(width, thin?9:12);
+  const bothWays = along.length>0 && against.length>0;
+  if(bothWays && !thin) width = Math.max(width, 14);
+  if(bothWays && thin) width = Math.max(width, 10);
+  if(active.length && !bothWays && !thin) width = Math.max(width, 13);
+  if(active.length && !bothWays && thin) width = Math.max(width, 9);
+  if(p.lockWidth!=null) width = p.lockWidth;
+  return width/2;
+}
+function drawRoundedPipeNose(ctx, x, y, halfW, dirX){
+  // Closed capsule end: the jacket outline turns in a semicircle. No ring, no plug.
+  const r = Math.max(4.5, halfW);
+  const outward = dirX < 0 ? -1 : 1;
+  ctx.save();
+  const arc = (rad, stroke)=>{
+    ctx.beginPath();
+    if(outward < 0) ctx.arc(x, y, rad, Math.PI/2, Math.PI*1.5, false);
+    else ctx.arc(x, y, rad, -Math.PI/2, Math.PI/2, false);
+    if(stroke){
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.5;
+      ctx.stroke(); // arc only — no diameter seam across the tip
+    } else {
+      ctx.closePath();
+      ctx.fillStyle = "rgba(10,16,26,0.96)";
+      ctx.fill();
+    }
+  };
+  arc(r, null);
+  arc(r, "rgba(148,180,210,0.78)");
+  ctx.restore();
+}
 function drawSealedCap(ctx, x, y, thin){
-  const r = thin ? 4.2 : 5.5;
+  // Rounded blank nose — same language as the long Wi-Fi valve's rounded ends.
+  // No cross-bar "cork": a sealed tip should look like a finished pipe end, not a plug.
+  const r = thin ? 4.6 : 6.2;
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI*2);
-  ctx.fillStyle = "rgba(22,28,38,0.92)";
+  ctx.fillStyle = "rgba(12,20,32,0.96)";
   ctx.fill();
-  ctx.strokeStyle = "rgba(120,130,150,0.7)";
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "rgba(56,189,248,0.72)";
+  ctx.lineWidth = thin ? 1.4 : 1.7;
   ctx.stroke();
-  // cross-bar = sealed / idle port
   ctx.beginPath();
-  ctx.moveTo(x - r*0.55, y);
-  ctx.lineTo(x + r*0.55, y);
-  ctx.strokeStyle = "rgba(148,163,184,0.75)";
-  ctx.lineWidth = 1.3;
+  ctx.arc(x, y, Math.max(2.0, r*0.38), 0, Math.PI*2);
+  ctx.strokeStyle = "rgba(148,163,184,0.45)";
+  ctx.lineWidth = 1.1;
   ctx.stroke();
 }
 function drawTeeJoint(ctx, x, y){
@@ -2634,8 +3050,15 @@ function drawPipePorts(ctx, pipes, pos){
     const pts=p.pts; if(!pts||pts.length<2) continue;
     const a=pts[0], b=pts[pts.length-1];
     if(p.sealedEnd){
-      drawSealedCap(ctx, b.x, b.y, !!p.thin);
-      mark("sealed:"+p.id, a.x, a.y, "rgba(120,130,150,0.55)", p.id);
+      if(p.wifiStripBus){
+        const prev = pts[pts.length-2];
+        const dirX = b.x - prev.x; // negative → tip points left
+        drawRoundedPipeNose(ctx, b.x, b.y, jacketHalfForPipe(p), dirX);
+      } else {
+        drawSealedCap(ctx, b.x, b.y, !!p.thin);
+      }
+      // Extension bus left tip is the sealed nose; its right tip is the feeder dock, not a second port.
+      if(!p.wifiStripBus) mark("sealed:"+p.id, a.x, a.y, "rgba(120,130,150,0.55)", p.id);
     }
   }
   if(pos){
@@ -2816,20 +3239,43 @@ function deconflictLabels(box, pipes){
       el.style.top=(parseFloat(el.style.top)-22)+"px";
     }
   }
-  // v25: snap ALL wifi-rate plaques to ONE baseline under their cards (no staircase)
+  // wifi-rate plaques: one baseline PER ROW, directly under that row's cards.
+  // A single global baseline pushed the upper row's pills down under the lower row.
   const wifiCards = cards.filter(el => (el.querySelector(".sub")?.textContent||"").trim()==="Wi-Fi");
   const wifiLabs = els.filter(isWifi);
   if(wifiCards.length && wifiLabs.length){
-    // t932: design-space geometry (offset*) — getBoundingClientRect is viewport px after CSS scale, which
-    // mixed units and pulled the pills up onto the card bottoms.
-    const cardBottom = Math.max(...wifiCards.map(el => el.offsetTop + el.offsetHeight/2));
+    // t932: design-space geometry (offset*) — getBoundingClientRect is viewport px after CSS scale.
     const labH = Math.max(...wifiLabs.map(el => el.offsetHeight||21));
-    const baseY = cardBottom + 12 + labH/2;         // clear 12px below card bottom edge
-    const byKey = new Map();
-    for(const c of wifiCards) byKey.set((c.querySelector(".name")?.textContent||"").trim(), c.offsetLeft);
+    const nearestWifiNode = (cx, cy) => {
+      let best=null, bd=1e9;
+      for(const id of Object.keys(pos||{})){
+        const n=pos[id];
+        if(!n || !(n.wifiClient || n.wifiOverflowChip)) continue;
+        const d=Math.hypot((n.x||0)-cx,(n.y||0)-cy);
+        if(d<bd){ bd=d; best=n; }
+      }
+      return (best && bd<40) ? best : null;
+    };
+    const bottomByRow = new Map();
+    const noteBottom = (row, bottom) => {
+      bottomByRow.set(row, Math.max(bottomByRow.get(row) ?? -1e9, bottom));
+    };
+    for(const c of wifiCards){
+      const n = nearestWifiNode(c.offsetLeft, c.offsetTop);
+      const row = n ? (n.wifiRow||0) : 0;
+      noteBottom(row, c.offsetTop + c.offsetHeight/2);
+    }
+    const chipEl = cards.find(el => el.classList.contains("wifi-ov-chip"));
+    if(chipEl) noteBottom(0, chipEl.offsetTop + chipEl.offsetHeight/2);
     for(const el of wifiLabs){
-      // anchor: own card centre X (clientId → node), never a shared strip
       const cid = el.dataset.clientId;
+      let row = 0;
+      if(cid && pos && pos[cid] && pos[cid].wifiRow!=null) row = pos[cid].wifiRow||0;
+      else if(cid && pos && pos[cid]) row = pos[cid].wifiRow||0;
+      const cardBottom = bottomByRow.has(row)
+        ? bottomByRow.get(row)
+        : Math.max(...wifiCards.map(c => c.offsetTop + c.offsetHeight/2));
+      const baseY = cardBottom + 12 + labH/2;   // clear 12px below this row's card bottoms
       if(cid && pos && pos[cid] && pos[cid].x!=null) el.style.left = pos[cid].x + "px";
       el.style.top = baseY + "px";
     }
@@ -3095,6 +3541,20 @@ function drawRateLeaderArrows(ctx, pipes){
     let nx=-near.ty, ny=near.tx;
     if((pc.x-near.q.x)*nx + (pc.y-near.q.y)*ny < 0){ nx=-nx; ny=-ny; }
     const tip={x:near.q.x + nx*(half+1.5), y:near.q.y + ny*(half+1.5)};
+    // Lower-row wifi drops end on the card top, so the nearest point sits inside the card
+    // and every leader candidate is rejected. Slide the tip up the same drop until it is
+    // clear of the card, matching the row-0 dashed leaders that dock above the card.
+    if(pipe.wifiDrop && pipe.pts && pipe.pts.length>=2){
+      const topY=Math.min(pipe.pts[0].y, pipe.pts[pipe.pts.length-1].y);
+      // Keep the arrow at least 10px above the card top so the side corridor can
+      // turn into the drop without clipping the card (segment test uses pad 3).
+      const crowded=(pt)=>cards.some(R=>pt.x>=R.x-4 && pt.x<=R.x+R.w+4 && pt.y>=R.y-10 && pt.y<=R.y+R.h+4);
+      let guard=0;
+      while(crowded(tip) && tip.y>topY+1 && guard<60){
+        tip.y -= 1;
+        guard++;
+      }
+    }
     const blockers=[...cards, ...allLabs.filter(l=>l.el!==el)];
     const clear=(pts)=>{
       for(let i=1;i<pts.length;i++){
@@ -3132,7 +3592,21 @@ function drawRateLeaderArrows(ctx, pipes){
       if(L>=chosenLen) continue;
       if(clear(pts)){ chosen=pts; chosenLen=L; }
     }
-    if(!chosen){ LEADER_AUDIT.push({key, pipe:pid, ok:false, reason:"blocked"}); continue; }
+    if(!chosen){
+      const why=[];
+      for(const c of cands){
+        const pts=orthoSimplifyPts(c);
+        let hit=null;
+        for(let i=1;i<pts.length && !hit;i++){
+          for(const R of blockers){ if(leaderSegHitsRect(pts[i-1], pts[i], R, 3)){ hit={kind:"card", name:R.name||"", x:Math.round(R.x), y:Math.round(R.y), w:Math.round(R.w), h:Math.round(R.h)}; break; } }
+          if(hit) break;
+          for(const L of drawn){ for(let j=1;j<L.length;j++){ if(leaderSegHitsSeg(pts[i-1], pts[i], L[j-1], L[j], 3)){ hit={kind:"leader"}; break; } } }
+        }
+        why.push({pts:pts.map(q=>[Math.round(q.x),Math.round(q.y)]), hit});
+      }
+      LEADER_AUDIT.push({key, pipe:pid, ok:false, reason:"blocked", tip:[Math.round(tip.x),Math.round(tip.y)], why});
+      continue;
+    }
     drawn.push(chosen);
     const n=chosen.length;
     strokeDashedLeader(ctx, chosen);   // t960: shared style (also used by 出网处理 plaque leader)
@@ -3366,7 +3840,9 @@ function renderLabels(pos,pipes,onLit){
   };
   const addCard=(id,n,extra={})=>{
     const el=document.createElement("div");
-    el.className="node-card"+(extra.core?" core":"")+(extra.idle?" idle":"")+(extra.candidate?" candidate":"")+(extra.lit?" lit":"")+(extra.compact?" compact":"")+(extra.proc?" proc":"");
+    el.className="node-card"+(extra.core?" core":"")+(extra.idle?" idle":"")+(extra.candidate?" candidate":"")+(extra.lit?" lit":"")+(extra.compact?" compact":"")+(extra.proc?" proc":"")+(extra.cls?" "+extra.cls:"");
+    if(extra.title) el.title=extra.title;
+    if(typeof extra.onclick==="function") el.onclick=extra.onclick;
     el.style.setProperty("--c", extra.color||COLORS[id]||"#888");
     el.style.left=n.x+"px"; el.style.top=n.y+"px";
     if(extra.name&&extra.name.length>=11) el.style.minWidth="150px";
@@ -3511,7 +3987,8 @@ function renderLabels(pos,pipes,onLit){
   if(lanPortPresent("wifi") && pos["wifi-h69k-5g"]) addCard("wifi-h69k-5g",pos["wifi-h69k-5g"],{name:"H69K-5G",sub:"SSID · Wi-Fi AP",color:COLORS["wifi-h69k-5g"],lit:onLit.has("wifi-h69k-5g")});
   if(lanPortPresent("wifi") && pos["wifi-overflow-chip"] && pos["wifi-overflow-chip"].n>0){
     const ch=pos["wifi-overflow-chip"];
-    addCard("wifi-overflow-chip", ch, {name:`还有 ${ch.n} 台`, sub:"Wi-Fi · 未展开", color:"#64748b", compact:true, idle:true});
+    addCard("wifi-overflow-chip", ch, {name:`还有 ${ch.n} 台`, sub:"点击屏幕右上角按钮<br>展开或收起", color:"#38bdf8", compact:true,
+      cls:"wifi-ov-chip", title:"展开或收起请点屏幕右上角的按钮", onclick:null});
   }
   for(const oid of ["eth0-overflow-chip","eth1-overflow-chip"]){
     const port = oid.startsWith("eth0") ? "eth0" : "eth1";
@@ -3636,6 +4113,7 @@ function renderLabels(pos,pipes,onLit){
   for(const [k,el] of [...RATE_PILLS.entries()]){
     if(!seenPills.has(k)){ if(el.isConnected) el.remove(); RATE_PILLS.delete(k); RATE_PILL_TEXT.delete(k); RATE_PINS.delete(k); }
   }
+  try{ updateWifiExpandToolbarVisibility(pos); }catch(e){}
 }
 
 let pos=null,pipesCache=null,onLitCache=new Set(),litColorCache=null,litIdCache=null;
@@ -3671,6 +4149,7 @@ function resize(){
   canvas.width=Math.floor(W*dpr); canvas.height=Math.floor(H*dpr);
   canvas.style.width=W+"px"; canvas.style.height=H+"px";
   const ctx=canvas.getContext("2d"); ctx.setTransform(dpr,0,0,dpr,0,0);
+  dedupeWifiClientColors();
   pos=layout(W,H); window.__t950Pos=()=>({h69k:pos.h69k,lan:pos.lan,tailscale:pos.tailscale,eth0:pos.eth0,eth1:pos.eth1,wifi:pos["wifi-h69k-5g"],lanBuses:pos.lanBuses});
   const built=buildPipes(pos); pipesCache=built.pipes; onLitCache=built.onLit; litColorCache=built.litColor; litIdCache=built.litId;
   renderLabels(pos,pipesCache,onLitCache);
@@ -3706,7 +4185,7 @@ function frame(now){
     const alpha=mode==="path"?(isLitPipe?1:0.12):1;
     if((!p.streams||!p.streams.length)&&p.emptyTint){
       // null-rate branch: thin idle bidirectional hollow jacket (no fake liquid)
-      drawLiquidTube(ctx,p.pts,{streams:[],wallColor:rgba(p.emptyTint,0.7),busy:0,thin:true,idle:true,alpha,t}); return;
+      drawLiquidTube(ctx,p.pts,{streams:[],wallColor:rgba(p.emptyTint,p.visibleHollow?0.9:0.7),busy:0,thin:true,idle:true,alpha,t,keepWall:!!p.visibleHollow}); return;
     }
     const busyForce = p.busy;
     let wall = "rgba(180,200,230,0.5)";
@@ -3737,6 +4216,7 @@ function frame(now){
   // v20: sealed/card/TS ports, then valve manifold (flanges dock over jacket ends)
   drawPipePorts(ctx, pipesCache, pos);
   drawWifiManifold(ctx, pos, t);
+  drawWifiExtensionPorts(ctx, pos);
   drawProcessChamber(ctx, pos, mode==="path" && onLitCache.has("proc"), t);
   // t959: leader arrows above pipes/valve so they stay visible, below DOM cards/pills
   drawRateLeaderArrows(ctx, pipesCache);
@@ -3747,6 +4227,10 @@ function frame(now){
 function setMode(m){ mode=m; document.getElementById("btnOverview").classList.toggle("active",m==="overview"); document.getElementById("btnPath").classList.toggle("active",m==="path"); ctxInfo=resize(); }
 document.getElementById("btnOverview").onclick=()=>setMode("overview");
 document.getElementById("btnPath").onclick=()=>setMode("path");
+document.getElementById("btnWifiExpand").onclick=()=>setWifiExpand(true);
+document.getElementById("btnWifiCollapse").onclick=()=>setWifiExpand(false);
+syncWifiExpandButtons();
+
 document.addEventListener("visibilitychange",()=>{ visible=document.visibilityState==="visible"; if(visible) t0=performance.now(); });
 window.addEventListener("resize",()=>{ ctxInfo=resize(); });
 
@@ -3763,11 +4247,11 @@ function setClockLine(extra){
   }
   const foot=document.querySelector(".foot span:first-child");
   if(foot){
-    foot.textContent = "1V1.1.0 · @Hawthorne359 · 只读";
+    foot.textContent = "1V1.1.2 · @Hawthorne359 · 只读";
   }
   const ex=document.querySelector(".stage-title .ex");
   if(ex){
-    ex.textContent = LIVE_MODE ? "现网只读 · 不影响转发" : "1V1.1.0 · @Hawthorne359";
+    ex.textContent = LIVE_MODE ? "现网只读 · 不影响转发" : "1V1.1.2 · @Hawthorne359";
   }
 }
 function mergeEdgeRates(dstEdges, srcEdges){

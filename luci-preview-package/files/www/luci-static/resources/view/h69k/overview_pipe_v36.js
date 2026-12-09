@@ -3,13 +3,13 @@
 'require fs';
 'require poll';
 
-/* Standalone preview menu — 1V1.1.0 read-only live + rates (25ms).
+/* Standalone preview menu — 1V1.1.2 read-only live + rates (25ms).
  * Static assets: h69k-overview-pipe/v36/ (cache-bust path).
  * Full snapshot (incl. rtt) ~0.5s; rate patches ~25ms from h69k-overview-pipe-rate.
  * Does NOT call apply / network reload / dial / OC / nft.
  */
 
-var ASSET_REV = '20261208v36rel110';
+var ASSET_REV = '20261209v36wifiStrip4';
 var POLL_SEC = 0.5;   // default live; may follow status.poll.status_ms / _meta.poll_ms
 var RATE_MS = 25;   // default live; may follow status.poll.rate_ms / _meta.rate_ms
 var iframeEl = null;
@@ -160,14 +160,14 @@ return view.extend({
 	render: function () {
 		var href = L.resource('h69k-overview-pipe/v36/preview.html') + '?v=' + ASSET_REV;
 		bannerTitle = E('p', { 'style': 'margin:0 0 6px 0;font-weight:600' }, [
-			_('数据管道 · 1V1.1.0 · 现网只读')
+			_('数据管道 · 1V1.1.2 · 现网只读')
 		]);
 		bannerBody = E('p', { 'style': 'margin:0;opacity:.92' }, [
 			_('独立可撤回菜单；结构约 0.5s 刷新，延迟看板打开时约 10s 探测一次（关页恢复 300s），速率约 25ms；管径/流速平滑过渡。隐藏暂停。')
 		]);
 		iframeEl = E('iframe', {
 			src: href,
-			title: _('数据管道 1V1.1.0'),
+			title: _('数据管道 1V1.1.2'),
 			style: 'display:block;width:100%;height:1320px;max-height:none;border:1px solid #c5d0d8;border-radius:8px;background:#060a11'
 		});
 		iframeEl.addEventListener('load', function () {

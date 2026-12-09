@@ -1,4 +1,4 @@
-# 运行依赖明细 · 数据管道 1V1.1.1
+# 运行依赖明细 · 数据管道 1V1.1.2
 
 作者：@Hawthorne359  
 本文只列**跑本应用**需要的东西。OpenClash / Tailscale / 无线驱动等是可选功能，缺了页面仍能开，只是对应支路不画或信息变少。
@@ -68,9 +68,9 @@
 
 ```sh
 # 推荐：依赖 + 应用一次做完（opkg 用 .ipk；apk 固件建议用 _files.tgz）
-sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_all.ipk
+sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.2_all.ipk
 # 或
-sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_files.tgz
+sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.2_files.tgz
 ```
 
 只要补依赖、暂不装应用：
@@ -93,7 +93,7 @@ opkg install luci-ssl || opkg install luci || opkg install luci-light
 # 若缺命令再补：
 command -v ip >/dev/null || opkg install ip-full
 command -v brctl >/dev/null || opkg install bridge
-opkg install /tmp/luci-app-h69k-overview-pipe_1.1.1_all.ipk
+opkg install /tmp/luci-app-h69k-overview-pipe_1.1.2_all.ipk
 ```
 
 **apk（ImmortalWrt 新快照）：**
@@ -107,7 +107,7 @@ apk add luci-ssl || apk add luci || apk add luci-light
 command -v ip >/dev/null || apk add ip-full
 command -v brctl >/dev/null || apk add bridge
 # 经典 OpenWrt .ipk 不能直接 apk add；请用一键脚本 + _files.tgz
-sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.1_files.tgz
+sh /tmp/one-click-install.sh /tmp/luci-app-h69k-overview-pipe_1.1.2_files.tgz
 ```
 
 ---
