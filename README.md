@@ -11,7 +11,7 @@
 <h2 align="center">⭐ 如果好用，请点右上角 Star</h2>
 <p align="center"><strong>比打赏更有用——顺手一颗星，仓库更好找，也更有动力继续维护。</strong></p>
 
-作者 [@Hawthorne359](https://github.com/Hawthorne359) · 许可证 [MIT](LICENSE) · 性质：**只读**（不拨号、不改路由 / 防火墙 / nft、不改 OpenClash 等代理；安装卸载都不会 `network reload`）
+作者 [@Hawthorne359](https://github.com/Hawthorne359) · 许可证 [MITNC-1.1](LICENSE)（MIT + No Capture License / `LicenseRef-MITNC-1.1`） · 性质：**只读**（不拨号、不改路由 / 防火墙 / nft、不改 OpenClash 等代理；安装卸载都不会 `network reload`）
 
 <p align="center">
   <img src="docs/preview-overview.png" alt="管道拓扑示意（示例数据）" width="920" />
